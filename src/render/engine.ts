@@ -1,0 +1,438 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GEOMETRY_KEYS, type Params } from '../state/params';
+import { store, type CameraId, type Quality, type View } from '../state/store';
+import { buildTower, type Tower } from '../build/tower';
+import { bounds, sdf } from '../core/poly';
+import { clamp, lerp } from '../core/rng';
+import { Atmosphere, type AtmosphereState } from './atmosphere';
+import { shotFor, WalkControls } from './camera';
+import { MaterialLibrary } from './materials';
+import { Post } from './post';
+import { patchShadowChunks, shadowJitter, SunCascades } from './shadows';
+import { Sky } from './sky';
+import { TextureLab } from './textures';
+
+const QUALITY: Record<Quality, { dpr: number; msaa: number; shadow: number; ao: number; half: boolean; acc: number }> = {
+  performance: { dpr: 1, msaa: 2, shadow: 1536, ao: 8, half: true, acc: 16 },
+  balanced: { dpr: 1.5, msaa: 4, shadow: 2048, ao: 12, half: true, acc: 40 },
+  ultra: { dpr: 2, msaa: 4, shadow: 4096, ao: 18, half: false, acc: 72 },
+};
+const LIGHT_KEYS: (keyof Params)[] = ['time', 'sunAngle', 'interiorGlow', 'litRatio', 'fog', 'clouds', 'skyline', 'shadows', 'shadowSoft', 'exposure', 'seed', 'plaza'];
+const SDF_N = 96;
+const DEG = Math.PI / 180;
+
+const halton = (i: number, b: number) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+
+export interface EngineOptions { manual?: boolean; textureSize?: number; skySize?: number; shadow?: number; dpr?: number; msaa?: number }
+
+export class Engine {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(30, 1, 0.5, 9000);
+  readonly lib: MaterialLibrary;
+  tower: Tower | null = null;
+  private lab: TextureLab;
+  private atmosphere = new Atmosphere();
+  private atmo: AtmosphereState | null = null;
+  private atmoKey = '';
+  private sky: Sky;
+  private post: Post;
+  private cascades: SunCascades;
+  private orbit: OrbitControls;
+  private walk: WalkControls;
+  private ground: THREE.Mesh;
+  private host: HTMLElement;
+  private opts: EngineOptions;
+  private p: Params = store.params;
+  private v: View = store.view;
+  private needBuild = true;
+  private needLight = true;
+  private needApply = true;
+  private changedAt = 0;
+  private raf = 0;
+  private last = 0;
+  private frameNo = 0;
+  private moving = true;
+  private tween: { t: number; dur: number; p0: THREE.Vector3; p1: THREE.Vector3; t0: THREE.Vector3; t1: THREE.Vector3; f0: number; f1: number; walk: boolean } | null = null;
+  private fpsT = 0;
+  private fpsN = 0;
+  private scale = 1;
+  private slow = 0;
+  private w = 1;
+  private h = 1;
+  private ro: ResizeObserver;
+  private unsub: () => void;
+  private sdfTex: THREE.DataTexture;
+  private levelTex: THREE.DataTexture;
+  private plane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+  private night = 0;
+
+  constructor(host: HTMLElement, opts: EngineOptions = {}) {
+    this.host = host;
+    this.opts = opts;
+    patchShadowChunks();
+    const canvas = document.createElement('canvas');
+    canvas.className = 'block h-full w-full touch-none outline-none';
+    canvas.setAttribute('aria-label', '3D view of the generated skyscraper');
+    canvas.tabIndex = 0;
+    host.appendChild(canvas);
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: false, powerPreference: 'high-performance' });
+    const r = this.renderer;
+    r.toneMapping = THREE.NoToneMapping;
+    r.outputColorSpace = THREE.LinearSRGBColorSpace;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.localClippingEnabled = true;
+    r.info.autoReset = false;
+    this.lab = new TextureLab(r, opts.textureSize ?? 1024);
+    this.lib = new MaterialLibrary(this.lab);
+    this.sky = new Sky(r, opts.skySize ?? 1024);
+    this.post = new Post(r);
+    this.cascades = new SunCascades(opts.shadow ?? QUALITY[this.v.quality].shadow);
+    this.scene.add(this.cascades.group, this.sky.dome);
+    this.scene.matrixWorldAutoUpdate = true;
+
+    this.sdfTex = new THREE.DataTexture(new Uint16Array(SDF_N * SDF_N * 2), SDF_N, SDF_N, THREE.RGFormat, THREE.HalfFloatType);
+    this.sdfTex.minFilter = this.sdfTex.magFilter = THREE.LinearFilter;
+    this.levelTex = new THREE.DataTexture(new Float32Array(256 * 4), 256, 1, THREE.RGBAFormat, THREE.FloatType);
+    const sh = this.lib.shared;
+    sh.tSdf.value = this.sdfTex; sh.tLevel.value = this.levelTex; sh.tAtmo.value = this.atmosphere.lut; sh.uSky.value = this.sky.cube.texture;
+    this.sky.uniforms.tAtmo.value = this.atmosphere.lut;
+    this.post.env.tAtmo.value = this.atmosphere.lut;
+
+    // endless ground the base plate rests on
+    const g = new THREE.CircleGeometry(6000, 96);
+    g.rotateX(-Math.PI / 2);
+    const pos = g.getAttribute('position') as THREE.BufferAttribute, n = pos.count;
+    const uv = new Float32Array(n * 2), face = new Float32Array(n * 4), meta = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) { uv[i * 2] = pos.getX(i); uv[i * 2 + 1] = pos.getZ(i); face.set([50, 50, 100, 100], i * 4); meta.set([-1, 0.3, 0, 0], i * 4); }
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setAttribute('aFace', new THREE.BufferAttribute(face, 4)); g.setAttribute('aMeta', new THREE.BufferAttribute(meta, 4));
+    this.ground = new THREE.Mesh(g, this.lib.get('ground', true));
+    this.ground.position.y = -1.5;
+    this.ground.receiveShadow = true;
+    this.ground.frustumCulled = false;
+    this.scene.add(this.ground);
+
+    this.orbit = new OrbitControls(this.camera, canvas);
+    this.orbit.enableDamping = true;
+    this.orbit.dampingFactor = 0.075;
+    this.orbit.maxPolarAngle = Math.PI * 0.86;
+    this.orbit.minDistance = 1.5;
+    this.orbit.maxDistance = 1400;
+    this.orbit.screenSpacePanning = true;
+    this.orbit.addEventListener('change', () => { this.moving = true; });
+    this.orbit.addEventListener('start', () => { this.tween = null; });
+    this.walk = new WalkControls(this.camera, canvas);
+
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(host);
+    this.unsub = store.subscribe(this.sync);
+    this.resize();
+    this.applyQuality();
+    if (!opts.manual) this.raf = requestAnimationFrame(this.loop);
+  }
+
+  // ---- state -------------------------------------------------------------------
+  private sync = () => {
+    const p = store.params, v = store.view;
+    if (p !== this.p) {
+      const o = this.p;
+      if (GEOMETRY_KEYS.some((k) => p[k] !== o[k])) { this.needBuild = true; this.changedAt = performance.now(); }
+      if (LIGHT_KEYS.some((k) => p[k] !== o[k])) this.needLight = true;
+      this.p = p;
+      this.needApply = true;
+    }
+    if (v !== this.v) {
+      const o = this.v;
+      this.v = v;
+      if (v.quality !== o.quality) this.applyQuality();
+      if (v.hideAbove !== o.hideAbove || v.section !== o.section || v.sectionPos !== o.sectionPos || (v.floor !== o.floor && v.hideAbove)) this.applyCuts();
+      if (v.cameraNonce !== o.cameraNonce) this.goto(v.camera, v.floor);
+      else if (v.floor !== o.floor && this.walk.enabled) this.goto('inside', v.floor, 0.35);
+      this.moving = true;
+    }
+  };
+
+  private applyQuality() {
+    const q = QUALITY[this.v.quality], size = this.opts.shadow ?? q.shadow;
+    for (const l of this.cascades.lights) {
+      if (l.shadow.mapSize.x === size) continue;
+      l.shadow.mapSize.set(size, size);
+      l.shadow.map?.dispose();
+      l.shadow.map = null;
+    }
+    this.cascades.invalidate();
+    this.post.aoTaps = q.ao;
+    if (this.post.halfAO !== q.half) { this.post.halfAO = q.half; this.w = 0; }
+    this.resize();
+  }
+
+  private resize = () => {
+    const q = QUALITY[this.v.quality];
+    const dpr = (this.opts.dpr ?? Math.min(window.devicePixelRatio || 1, q.dpr)) * this.scale;
+    const w = Math.max(2, Math.floor(this.host.clientWidth * dpr)), h = Math.max(2, Math.floor(this.host.clientHeight * dpr));
+    if (w === this.w && h === this.h) return;
+    this.w = w; this.h = h;
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w, h, false);
+    this.post.setSize(w, h, this.opts.msaa ?? q.msaa);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.moving = true;
+  };
+
+  // ---- building ------------------------------------------------------------------
+  private rebuild() {
+    this.needBuild = false;
+    const first = !this.tower;
+    const old = this.tower;
+    const t = buildTower(this.p, this.lib);
+    if (old) { this.scene.remove(old.group); old.dispose(); }
+    this.tower = t;
+    this.scene.add(t.group);
+    t.group.updateMatrixWorld(true);
+    const m = t.massing, sh = this.lib.shared, S = m.site;
+
+    // plan distance field for contact shading and daylight fall-off
+    const b = bounds(m.base), pad = 14, x0 = b.x0 - pad, z0 = b.z0 - pad, size = Math.max(b.x1 - b.x0, b.z1 - b.z0) + pad * 2;
+    const d = this.sdfTex.image.data as unknown as Uint16Array;
+    for (let j = 0; j < SDF_N; j++) for (let i = 0; i < SDF_N; i++) {
+      const x = x0 + ((i + 0.5) / SDF_N) * size, z = z0 + ((j + 0.5) / SDF_N) * size, o = (j * SDF_N + i) * 2;
+      const a = sdf(m.towerBase, x, z);
+      d[o] = THREE.DataUtils.toHalfFloat(a);
+      d[o + 1] = THREE.DataUtils.toHalfFloat(m.podiumBase ? sdf(m.podiumBase, x, z) : a);
+    }
+    this.sdfTex.needsUpdate = true;
+    sh.uSdfXf.value.set(x0, z0, 1 / size, m.podiumBase ? 1 : 0);
+    sh.uPivot.value.set(m.pivot[0], m.pivot[1]);
+    const lv = this.levelTex.image.data as Float32Array;
+    for (let i = 0; i < 256; i++) {
+      const L = m.levels[Math.min(i, m.N - 1)];
+      lv.set([L.sB, L.rB, L.tier.podium ? 0 : L.tier.inset, L.tier.podium ? 1 : 0], i * 4);
+    }
+    this.levelTex.needsUpdate = true;
+    sh.uLobby.value.set(t.spec.lobbyRecess, t.soffitY, m.levels[0].y0, this.night);
+    sh.uPlate.value.set(S.half, S.curbZ, 0, 0);
+    sh.uPad.value.set(m.levels[m.N - 1].core.x, m.levels[m.N - 1].core.z, Math.max(4.6, Math.min(9.5, sdf(m.roof, m.levels[m.N - 1].core.x, m.levels[m.N - 1].core.z) - Math.abs(t.spec.wIn) - 1.6)), 0);
+    for (let i = 0; i < 16; i++) {
+      const l = t.lamps[Math.floor((i * t.lamps.length) / Math.min(16, Math.max(1, t.lamps.length)))];
+      if (i < Math.min(16, t.lamps.length)) sh.uLamps.value[i].set(l[0], l[1], l[2], 1); else sh.uLamps.value[i].set(0, 0, 0, 0);
+    }
+    this.cascades.setBounds(new THREE.Box3(new THREE.Vector3(-S.half, -1.5, -S.half), new THREE.Vector3(S.half, t.tip, S.half)));
+    this.needLight = true;
+    this.applyCuts();
+    store.setStatus({
+      height: m.topY + this.p.parapet, tip: t.tip, floors: m.N, gfa: m.gfa, tris: Math.round(t.tris), buildMs: Math.round(t.buildMs), plate: S.plate,
+      podiumFloors: m.nPodium + 1, ready: true,
+    });
+    if (first) this.goto(this.v.camera, this.v.floor, 0);
+    else if (this.walk.enabled) this.goto('inside', this.v.floor, 0);
+    this.moving = true;
+  }
+
+  private applyCuts() {
+    const t = this.tower;
+    if (!t) return;
+    t.cut(this.v.hideAbove ? clamp(this.v.floor - 1, 0, t.massing.N - 1) : null);
+    if (this.v.section) {
+      const r = Math.max(...t.massing.base.map((q) => Math.abs(q[0])));
+      this.plane.set(new THREE.Vector3(-1, 0, 0), this.v.sectionPos * r + 0.013);
+      this.lib.setSection([this.plane]);
+    } else this.lib.setSection(null);
+    this.cascades.invalidate();
+    this.moving = true;
+  }
+
+  // ---- light -------------------------------------------------------------------------
+  private relight() {
+    this.needLight = false;
+    const p = this.p, sh = this.lib.shared;
+    const el = 58 * DEG * Math.sin((Math.PI * (p.time - 6)) / 12);
+    const az = (100 - ((p.time - 6) / 12) * 200 + p.sunAngle) * DEG;
+    const sun = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    const key = `${el.toFixed(4)}|${p.fog.toFixed(2)}`;
+    if (key !== this.atmoKey || !this.atmo) { this.atmo = this.atmosphere.update(el, p.fog); this.atmoKey = key; }
+    const A = this.atmo;
+    const night = THREE.MathUtils.smoothstep(-el / DEG, -5, 5.5);
+    this.night = night;
+    const day = el > 0.4 * DEG;
+    const dir = day ? sun : this.sky.uniforms.uMoonDir.value;
+    const col = day ? A.sun.clone() : new THREE.Color(0.5, 0.62, 0.95).multiplyScalar(0.05 * night);
+    const irr = A.irradiance.clone().add(new THREE.Color(0.016, 0.021, 0.036).multiplyScalar(night));
+    this.cascades.setSun(dir, col, 1, p.shadowSoft, p.shadows);
+    const u = this.sky.uniforms;
+    u.uSunDir.value.copy(sun); u.uSunCol.value.copy(A.sun); u.uSkyIrr.value.copy(A.irradiance);
+    u.uSkyP.value.set(p.clouds, (p.seed % 211) * 0.37 + 4, night, p.fog * p.fog * 0.95 + 0.05);
+    const city = p.skyline ? 1 : 0;
+    this.sky.city.view.set(city, 0.82, 1, 1); this.sky.city.env.set(city, 2.4, 0, 1);
+    this.scene.environment = this.sky.refresh();
+
+    sh.uSunDir.value.copy(dir); sh.uSunCol.value.copy(col); sh.uSkyIrr.value.copy(irr);
+    const glow = p.interiorGlow;
+    sh.uGlowP.value.set(glow * lerp(0.13, 1.15, night), p.litRatio, (p.seed % 97) + 0.5, glow * lerp(0.2, 0.92, night));
+    sh.uLobby.value.w = night;
+    sh.uLampN.value = night > 0.02 && this.tower ? Math.min(16, this.tower.lamps.length) : 0;
+    for (const l of sh.uLamps.value) l.w = l.y > 0 ? 17 * night : 0;
+    sh.uRoom.value.copy(irr).multiplyScalar(0.05).add(new THREE.Color(1, 0.88, 0.72).multiplyScalar(0.2 * glow * night));
+    const E = col.clone().multiplyScalar(Math.max(0, dir.y)).add(irr);
+    const lum = E.r * 0.3 + E.g * 0.59 + E.b * 0.11;
+    const alb: Record<string, [number, number, number]> = { granite: [0.42, 0.4, 0.37], concrete: [0.42, 0.41, 0.39], travertine: [0.56, 0.5, 0.4], basalt: [0.13, 0.135, 0.14] };
+    const a = alb[p.plaza];
+    sh.uPlazaCol.value.setRGB(a[0] * E.r, a[1] * E.g, a[2] * E.b).multiplyScalar(0.3);
+    sh.uRoadCol.value.setRGB(E.r, E.g, E.b).multiplyScalar(0.02);
+    this.lib.setEmissive('downlight', new THREE.Color(1, 0.82, 0.58).multiplyScalar(glow * (0.9 + 9 * night)));
+    this.lib.setEmissive('lampGlow', new THREE.Color(1, 0.8, 0.55).multiplyScalar(0.25 + 13 * night));
+    this.lib.setEmissive('redLight', new THREE.Color(1, 0.06, 0.03).multiplyScalar(0.5 + 12 * night));
+    this.lib.setEmissive('padLight', new THREE.Color(0.08, 1, 0.42).multiplyScalar(0.12 + 5 * night));
+
+    const e = this.post.env;
+    e.uSunDir.value.copy(sun);
+    e.uFog.value.set(p.fog * p.fog * 0.0062 + 0.00005, 0.0075, night, 0.055 + 0.05 * night);
+    e.uFogNight.value.setRGB(0.02, 0.021, 0.026).multiplyScalar(night);
+    // slow auto exposure that still lets dusk and night stay dark
+    e.uExposure.value = p.exposure * clamp(0.6 * Math.pow(3.9 / Math.max(lum, 0.03), 0.42), 0.5, 2.1);
+    this.moving = true;
+  }
+
+  // ---- camera --------------------------------------------------------------------------
+  goto(id: CameraId, floor: number, dur = 1.25) {
+    if (!this.tower) return;
+    const s = shotFor(id, this.tower, floor, this.camera.aspect);
+    const cut = dur === 0 || s.walk !== this.walk.enabled || (s.walk && Math.abs(s.pos.y - this.camera.position.y) > 9);
+    this.walk.end();
+    if (cut) { this.tween = null; this.place(s.pos, s.target, s.fov, s.walk); return; }
+    const t0 = s.walk ? this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(8)) : this.orbit.target.clone();
+    this.orbit.enabled = false;
+    this.tween = { t: 0, dur, p0: this.camera.position.clone(), p1: s.pos, t0, t1: s.target, f0: this.camera.fov, f1: s.fov, walk: s.walk };
+  }
+  /** Free camera placement, also used by the automated checks. */
+  place(pos: THREE.Vector3, target: THREE.Vector3, fov: number, walk = false) {
+    this.camera.position.copy(pos);
+    this.camera.fov = fov;
+    this.camera.updateProjectionMatrix();
+    this.orbit.target.copy(target);
+    this.orbit.enabled = !walk;
+    this.camera.lookAt(target);
+    if (walk && this.tower) this.walk.begin(this.tower, clamp(store.view.floor - 1, 0, this.tower.massing.N - 1), target);
+    else this.orbit.update();
+    this.moving = true;
+  }
+
+  private clip() {
+    const c = this.camera, t = this.tower;
+    let near = 0.5;
+    if (this.walk.enabled) near = 0.05;
+    else if (t) {
+      const p = c.position, S = t.massing.site;
+      const out = Math.max(0, -sdf(t.massing.base, p.x, p.z)), above = Math.max(0, p.y - t.tip);
+      const wall = Math.hypot(out, above), site = Math.hypot(Math.max(0, Math.abs(p.x) - S.half), Math.max(0, Math.abs(p.z) - S.half), Math.max(0, p.y - 7));
+      near = clamp(Math.min(wall, site > 0 ? site + 1 : Math.max(p.y, 0.6)) * 0.14, 0.08, 9);
+    }
+    if (Math.abs(near - c.near) > c.near * 0.05) { c.near = near; c.updateProjectionMatrix(); }
+    c.far = 9000;
+  }
+
+  // ---- frame -----------------------------------------------------------------------------
+  private loop = (now: number) => {
+    this.raf = requestAnimationFrame(this.loop);
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    this.tick(dt, now);
+  };
+
+  private tick(dt: number, now: number) {
+    // heavy towers wait for a short pause while a slider is dragged, light ones rebuild every frame
+    const heavy = (this.tower?.buildMs ?? 0) > 90;
+    if (this.needBuild && (!this.tower || !heavy || now - this.changedAt > 90)) this.rebuild();
+    if (!this.tower) return;
+    if (this.needApply) { this.needApply = false; this.lib.apply(this.p); this.moving = true; }
+    if (this.needLight) this.relight();
+
+    if (this.tween) {
+      const q = this.tween;
+      q.t = Math.min(1, q.t + dt / q.dur);
+      const k = q.t < 0.5 ? 4 * q.t ** 3 : 1 - (-2 * q.t + 2) ** 3 / 2;
+      this.camera.position.lerpVectors(q.p0, q.p1, k);
+      this.orbit.target.lerpVectors(q.t0, q.t1, k);
+      this.camera.fov = lerp(q.f0, q.f1, k);
+      this.camera.updateProjectionMatrix();
+      this.camera.lookAt(this.orbit.target);
+      this.moving = true;
+      if (q.t >= 1) { this.tween = null; this.place(q.p1, q.t1, q.f1, q.walk); }
+    } else if (this.walk.enabled) {
+      this.walk.update(dt);
+      if (this.walk.changed) { this.walk.changed = false; this.moving = true; }
+    } else {
+      this.orbit.autoRotate = this.v.autoRotate;
+      this.orbit.autoRotateSpeed = 0.55;
+      this.orbit.update(dt);
+      if (this.v.autoRotate) this.moving = true;
+      if (this.camera.position.y < 0.35) { this.camera.position.y = 0.35; this.camera.lookAt(this.orbit.target); }
+    }
+    this.resize();
+    const moving = this.moving;
+    this.moving = false;
+    const max = QUALITY[this.v.quality].acc;
+    if (!moving && this.post.samples >= max) { this.fpsN = 0; this.fpsT = now; return; }
+    this.draw(moving);
+
+    this.fpsN++;
+    if (now - this.fpsT > 700) {
+      const fps = (this.fpsN * 1000) / (now - this.fpsT);
+      this.fpsT = now; this.fpsN = 0;
+      const i = this.renderer.info.render;
+      store.setStatus({ fps: Math.round(fps), draws: i.calls, tris: i.triangles });
+      // drop internal resolution only while navigating on slow machines, restore when at rest
+      if (!this.opts.manual) {
+        if (moving && fps < 24) this.slow++; else if (!moving || fps > 50) this.slow = Math.max(0, this.slow - 1);
+        const s = moving && this.slow > 1 ? (this.slow > 3 ? 0.55 : 0.75) : this.slow > 1 ? this.scale : 1;
+        if (s !== this.scale) { this.scale = s; this.resize(); }
+      }
+    }
+    if (!moving && this.scale < 1) { this.scale = 1; this.resize(); }
+  }
+
+  private draw(moving: boolean) {
+    this.clip();
+    const look = this.walk.enabled ? this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(12)) : this.orbit.target;
+    if (this.cascades.update(this.camera, look)) moving = true;
+    if (moving) this.post.samples = 0;
+    const n = this.post.samples;
+    shadowJitter.value = moving ? 0 : (n % 64) + 1;
+    if (!moving && n > 0) this.camera.setViewOffset(this.w, this.h, halton(n, 2) - 0.5, halton(n, 3) - 0.5, this.w, this.h);
+    else this.camera.clearViewOffset();
+    this.renderer.info.reset();
+    this.renderer.setRenderTarget(this.post.hdr);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.camera);
+    this.post.run(this.camera, n, !moving);
+    this.camera.clearViewOffset();
+    this.frameNo++;
+  }
+
+  /** Deterministic stepping for automated screenshots. */
+  step(frames: number) {
+    const now = performance.now() + 1e6;
+    this.sync();
+    this.changedAt = -1e9;
+    if (this.tween) this.tween.t = 1;
+    this.tick(0.016, now);
+    for (let i = 1; i < frames; i++) { this.moving = false; this.draw(false); }
+  }
+  get info() { return { frames: this.frameNo, size: [this.w, this.h], ...this.renderer.info.render, near: this.camera.near }; }
+
+  async exportGLB() {
+    if (!this.tower) return;
+    const { exportTower } = await import('./export');
+    await exportTower(this.tower, this.lib, this.lab, this.p);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.unsub(); this.ro.disconnect(); this.orbit.dispose(); this.walk.dispose();
+    this.tower?.dispose(); this.post.dispose(); this.sky.dispose(); this.lab.dispose(); this.cascades.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

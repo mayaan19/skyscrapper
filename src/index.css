@@ -1,0 +1,29 @@
+@import "@fontsource/barlow-semi-condensed/latin-400.css";
+@import "@fontsource/barlow-semi-condensed/latin-500.css";
+@import "@fontsource/barlow-semi-condensed/latin-600.css";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Barlow Semi Condensed", "Helvetica Neue", Arial, sans-serif;
+  --color-panel: #17191b;
+  --color-ink: #f0eee9;
+  --color-soft: #c3c1bb;
+  --color-dim: #96948e;
+  --color-line: rgb(255 255 255 / 0.1);
+  --color-accent: #f08a4b;
+}
+
+html, body, #root { height: 100%; }
+body { font-family: var(--font-sans); background: #17191b; -webkit-font-smoothing: antialiased; user-select: none; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+.range { appearance: none; -webkit-appearance: none; display: block; width: 100%; height: 18px; background: transparent; cursor: pointer; }
+.range::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(to right, var(--color-ink) var(--fill, 0%), rgb(255 255 255 / 0.17) var(--fill, 0%)); }
+.range::-moz-range-track { height: 3px; border-radius: 2px; background: linear-gradient(to right, var(--color-ink) var(--fill, 0%), rgb(255 255 255 / 0.17) var(--fill, 0%)); }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5.5px; border-radius: 50%; background: var(--color-ink); border: 0; transition: transform 120ms; }
+.range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--color-ink); border: 0; }
+.range:hover::-webkit-slider-thumb { transform: scale(1.15); }
+.scroll { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.22) transparent; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
