@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { cn } from '../utils/cn';
+import { typeName } from '../state/options';
 import { store, useStatus, useView } from '../state/store';
+import { Prompt } from './ExploreHud';
 import { CAMERAS } from './Panel';
+
+const INDOORS = ['inside', 'liftLobby', 'stairs'];
 
 const nf = new Intl.NumberFormat('en-US');
 const card = 'pointer-events-auto rounded-lg border border-line bg-panel/90 backdrop-blur-md';
@@ -18,13 +22,13 @@ function Stat({ value, unit, label }: { value: string; unit?: string; label: str
 function FloorCard() {
   const v = useView(), s = useStatus();
   const n = Math.max(1, s.floors);
-  const kind = v.floor === 1 ? 'Lobby' : v.floor <= s.podiumFloors ? 'Podium' : 'Tower';
+  const type = s.types[v.floor - 1], kind = type ? typeName(type) : v.floor <= s.podiumFloors ? 'Podium' : 'Tower';
   const go = (f: number) => store.setView({ floor: Math.max(1, Math.min(n, f)) });
   const btn = 'grid size-7 place-items-center rounded-md bg-white/[0.07] text-[15px] text-ink hover:bg-white/15 disabled:opacity-35';
   return (
     <section className={cn(card, 'w-[252px] p-3 max-md:hidden')} aria-label="Floor selector">
       <div className="flex items-center gap-2">
-        <div className="flex-1 text-[13px] text-soft">Floor <span className="tabular-nums text-ink">{v.floor}</span> of {n}<span className="ml-2 text-dim">{kind}</span></div>
+        <div className="min-w-0 flex-1 text-[13px] text-soft">Floor <span className="tabular-nums text-ink">{v.floor}</span> of {n}<span className="block truncate text-[12px] text-dim">{kind}</span></div>
         <button type="button" className={btn} aria-label="Floor down" disabled={v.floor <= 1} onClick={() => go(v.floor - 1)}>−</button>
         <button type="button" className={btn} aria-label="Floor up" disabled={v.floor >= n} onClick={() => go(v.floor + 1)}>+</button>
       </div>
@@ -38,6 +42,7 @@ function FloorCard() {
           <button key={name} type="button" aria-pressed={on} onClick={fn} className={cn('rounded-md py-1.5 transition-colors', on ? 'bg-ink text-black' : 'bg-white/[0.07] text-ink hover:bg-white/15')}>{name}</button>
         ))}
       </div>
+      <button type="button" disabled={!s.ready} onClick={() => store.setView({ explore: true, hideAbove: false, section: false })} className="mt-1.5 w-full rounded-md bg-accent py-2 text-[13.5px] font-medium text-black hover:bg-accent/85 disabled:opacity-40">{INDOORS.includes(v.camera) ? 'Walk from here' : 'Explore on foot'}</button>
     </section>
   );
 }
@@ -46,7 +51,7 @@ export function Hud() {
   const s = useStatus(), v = useView();
   const [hint, setHint] = useState(false);
   useEffect(() => {
-    if (v.camera !== 'inside') { setHint(false); return; }
+    if (!INDOORS.includes(v.camera)) { setHint(false); return; }
     setHint(true);
     const t = setTimeout(() => setHint(false), 6000);
     return () => clearTimeout(t);
@@ -67,7 +72,8 @@ export function Hud() {
         </header>
         <FloorCard />
       </div>
-      {hint && <p className={cn(card, 'absolute left-1/2 top-4 -translate-x-1/2 px-3 py-1.5 text-[13px] text-soft max-md:hidden')}>Drag to look around. Walk with W A S D or the wheel.</p>}
+      {hint && <p className={cn(card, 'absolute left-1/2 top-4 -translate-x-1/2 px-3 py-1.5 text-[13px] text-soft max-md:hidden')}>Drag to look around, walk with W A S D, open doors with E.</p>}
+      {INDOORS.includes(v.camera) && <div className="absolute inset-x-0 bottom-20 flex justify-center max-md:hidden"><Prompt /></div>}
       <nav className="absolute inset-x-0 bottom-4 flex justify-center px-4 max-md:hidden" aria-label="Camera viewpoints">
         <div className={cn(card, 'flex overflow-x-auto p-1')}>
           {CAMERAS.map((c) => (

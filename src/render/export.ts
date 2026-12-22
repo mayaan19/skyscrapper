@@ -35,7 +35,7 @@ function portable(lib: MaterialLibrary, lab: TextureLab, p: Params) {
     const set = setFor(name);
     let m = cache.get(name);
     if (!m) {
-      if (name === 'glass' || name === 'lobbyGlass' || name === 'curveGlass') {
+      if (name === 'glass' || name === 'lobbyGlass' || name === 'curveGlass' || name === 'entGlass') {
         m = new THREE.MeshStandardMaterial({ color: p.glassColor, roughness: 0.04, metalness: 0.1, transparent: true, opacity: name === 'glass' ? 0.55 : 0.28 });
       } else if (name === 'spandrel') {
         m = new THREE.MeshStandardMaterial({ color: new THREE.Color(p.glassColor).multiplyScalar(0.42), roughness: 0.08, metalness: 0.5 });
@@ -88,11 +88,14 @@ function bake(mesh: THREE.InstancedMesh, tile: number): THREE.BufferGeometry {
   return out;
 }
 
-export async function towerToGLB(t: Tower, lib: MaterialLibrary, lab: TextureLab, p: Params): Promise<ArrayBuffer> {
+export async function towerToGLB(t: Tower, lib: MaterialLibrary, lab: TextureLab, p: Params, extra: THREE.Object3D[] = []): Promise<ArrayBuffer> {
   const conv = portable(lib, lab, p), root = new THREE.Group();
   root.name = `Skyscraper_${p.shape}_${p.style}_${p.seed}`;
   root.userData = { generator: 'Procedural Skyscraper Generator', floors: t.massing.N, heightMetres: Number(t.tip.toFixed(2)), seed: p.seed };
-  for (const o of t.group.children) {
+  const parts: THREE.Object3D[] = [...t.group.children];
+  // separately moving parts such as the entrance doors are exported where they stand
+  for (const g of extra) { g.updateMatrixWorld(true); g.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.userData.mat) parts.push(o); }); }
+  for (const o of parts) {
     const name = o.userData.mat as string;
     if (name === 'graffiti' || name === 'blind' || !o.visible) continue;
     const src = o as THREE.InstancedMesh, { mat, tile } = conv(name, src.material as THREE.Material);
@@ -107,7 +110,7 @@ export async function towerToGLB(t: Tower, lib: MaterialLibrary, lab: TextureLab
       g.setIndex(new THREE.BufferAttribute((ix.array as Uint32Array).slice(0, count), 1));
     }
     const mesh = new THREE.Mesh(g, mat);
-    mesh.name = o.name;
+    mesh.name = o.name; mesh.applyMatrix4(o.matrixWorld);
     root.add(mesh);
   }
   const out = (await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: false, maxTextureSize: 512 })) as ArrayBuffer;
@@ -115,8 +118,8 @@ export async function towerToGLB(t: Tower, lib: MaterialLibrary, lab: TextureLab
   return out;
 }
 
-export async function exportTower(t: Tower, lib: MaterialLibrary, lab: TextureLab, p: Params) {
-  const buf = await towerToGLB(t, lib, lab, p);
+export async function exportTower(t: Tower, lib: MaterialLibrary, lab: TextureLab, p: Params, extra: THREE.Object3D[] = []) {
+  const buf = await towerToGLB(t, lib, lab, p, extra);
   const url = URL.createObjectURL(new Blob([buf], { type: 'model/gltf-binary' }));
   const a = document.createElement('a');
   a.href = url;

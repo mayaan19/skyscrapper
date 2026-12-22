@@ -81,7 +81,8 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec, line
       F.box(ctx, s.pierMat, u0 - 0.035, u1 + 0.035, 0.72, 0.84, pierIn - 0.02, 0.155, 0.4, 2);
       F.box(ctx, s.pierMat, u0 - 0.05, u1 + 0.05, hs - 0.5, hs - 0.16, pierIn - 0.02, 0.175, 0.4, 2);
       const mid = F.pt((u0 + u1) / 2, 0, 0.12), q = F.pt((u0 + u1) / 2 + 0.1, 0, 0.12);
-      const l = Math.hypot(q[0] - mid[0], q[2] - mid[2]);
+      const l = Math.hypot(q[0] - mid[0], q[2] - mid[2]), body = F.pt((u0 + u1) / 2, 0, (pierIn + 0.14) / 2);
+      solids.push(obb(body[0], body[2], Math.atan2(-(q[2] - mid[2]) / l, (q[0] - mid[0]) / l), (u1 - u0) / 2 + 0.05, (0.19 - pierIn) / 2, 0, 3));
       spots.push({ f: new Frame(ctx, mid[0], PLINTH_H + 1.7, mid[2], (q[0] - mid[0]) / l, (q[2] - mid[2]) / l), w: u1 - u0, h: 1.4, k: 0 });
     };
     if (tier.smooth) {
@@ -100,6 +101,7 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec, line
         ctx.prism(s.pierMat, c(pierIn, 0.12, cs), PLINTH_H, c(pierIn, 0.12, cs), soffitY + 0.02, 'none', 4, 1);
         ctx.prism('skirt', c(pierIn - 0.05, 0.19, cs + 0.06), PLINTH_H - 0.01, c(pierIn - 0.05, 0.19, cs + 0.06), PLINTH_H + 0.72, 'top', 0, 1);
         ctx.prism(s.pierMat, c(pierIn - 0.02, 0.175, cs + 0.05), soffitY - 0.5, c(pierIn - 0.02, 0.175, cs + 0.05), soffitY - 0.16, 'both', 2, 1);
+        for (const [e, s2] of [[e0[(i + n - 1) % n], -1], [e0[i], 1]] as const) solids.push(obb(base[i][0] + (e.tx * s2 * cs) / 2 + (e.nx * (pierIn + 0.14)) / 2, base[i][1] + (e.tz * s2 * cs) / 2 + (e.nz * (pierIn + 0.14)) / 2, Math.atan2(-e.tz, e.tx), cs / 2 + 0.05, (0.19 - pierIn) / 2, 0, 3));
         const bay = tier.bays[i];
         if (!bay) continue;
         F.edge(base, base, i, PLINTH_H, hs);

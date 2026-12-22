@@ -32,7 +32,9 @@ export interface View {
 
 /** Live state of the explorer, written by the game layer and read by the overlay. */
 export interface Explore {
+  /** the walk is live: pointer locked, or dragging where the browser refuses the lock */
   locked: boolean;
+  drag: boolean;
   level: number;
   type: FloorType | 'stairs' | 'outside' | 'roof' | 'cabin';
   prompt: string;
@@ -59,19 +61,21 @@ export interface Status {
   furnished: number;
   lifts: number;
   stairs: number;
+  /** a stair leads to an open roof deck */
+  roofDeck: boolean;
 }
 
 class Store {
   params: Params = { ...DEFAULTS };
   view: View = {
     floor: 18, hideAbove: false, section: false, sectionPos: 0, camera: 'hero', cameraNonce: 0, autoRotate: false,
-    quality: 'balanced', showCeilings: true, showFurniture: true, explore: false, sens: 1, walk: 1.7, sprint: 4.6, fov: 72, invertY: false, collide: true,
+    quality: 'balanced', showCeilings: true, showFurniture: true, explore: false, sens: 1, walk: 2.2, sprint: 4.8, fov: 72, invertY: false, collide: true,
     jump: true, crouch: true, bob: true,
   };
-  explore: Explore = { locked: false, level: 0, type: 'outside', prompt: '', keypad: null, lift: null, room: '' };
+  explore: Explore = { locked: false, drag: false, level: 0, type: 'outside', prompt: '', keypad: null, lift: null, room: '' };
   status: Status = {
     ready: false, busy: '', height: 0, tip: 0, floors: 0, gfa: 0, tris: 0, draws: 0, fps: 0, buildMs: 0,
-    podiumFloors: 0, types: [], furnished: 0, lifts: 0, stairs: 0,
+    podiumFloors: 0, types: [], furnished: 0, lifts: 0, stairs: 0, roofDeck: false,
   };
   private subs = new Set<() => void>();
 
@@ -101,8 +105,12 @@ class Store {
     this.explore = { ...this.explore, ...patch };
     this.emit();
   }
+  private uncut = false;
+  /** The floor plan needs the storeys above out of the way; leaving it brings them back. */
   goto(camera: CameraId, patch: Partial<View> = {}) {
-    this.setView({ ...patch, camera, cameraNonce: this.view.cameraNonce + 1 });
+    const from = this.view.camera, auto: Partial<View> = {};
+    if (camera === 'plan') { if (from !== 'plan') this.uncut = !this.view.hideAbove; auto.hideAbove = true; } else if (from === 'plan' && this.uncut) { auto.hideAbove = false; this.uncut = false; }
+    this.setView({ ...auto, ...patch, camera, cameraNonce: this.view.cameraNonce + 1 });
   }
 }
 

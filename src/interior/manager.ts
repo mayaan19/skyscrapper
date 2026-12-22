@@ -17,7 +17,7 @@ const SLOTS = 4;
 export function planFloor(t: Pick<Tower, 'massing' | 'spec' | 'line'>, p: Params, i: number, type: FloorType): { plan: FloorPlan; rings: Pt[][] } {
   const seed = p.seed * 31 + p.furnSeed * 7919 + i * 613 + 17;
   const P = new Planner(p, t.massing, t.spec, i, type, themeFor(p, type, i), seed, i === 0 ? { line: t.line.G, h: t.line.hs } : undefined);
-  furnish(P);
+  if (p.interiors) furnish(P);
   return { plan: P.plan, rings: P.theme.ceil === 'cOpen' && P.depth > 3 ? [P.ring(2.9), P.ring(3.7), P.ring(4.5)] : [] };
 }
 
@@ -29,7 +29,7 @@ export class Interiors {
   furnished = 0;
   private lib: MaterialLibrary;
   private plans = new Map<number, { plan: FloorPlan; rings: Pt[][] }>();
-  private slot: ({ i: number; mesh: FloorMesh; used: number } | null)[] = [null, null, null, null];
+  private slot: ({ i: number; mesh: FloorMesh; used: number; art: number; day: number } | null)[] = [null, null, null, null];
   private far: FarFloors | null = null;
   private tower: Tower | null = null;
   private p: Params | null = null;
@@ -64,6 +64,8 @@ export class Interiors {
     return e;
   }
   mesh(i: number): FloorMesh | null { return this.slot.find((s) => s?.i === i)?.mesh ?? null; }
+  /** Mean lamp light and sky share of a detailed floor. */
+  mood(i: number): { art: number; day: number } | null { return this.slot.find((s) => s?.i === i) ?? null; }
   baseY(i: number) { return i === 0 ? PLINTH_H : this.tower!.massing.levels[i].y0; }
 
   /** Makes sure these floors exist in full detail. Returns true when something new appeared. */
@@ -80,7 +82,7 @@ export class Interiors {
       if (k < 0) break;
       this.slot[k]?.mesh.dispose();
       const e = this.entry(f), y = this.baseY(f), grid = bakeLight(e.plan, this.p, this.tower.spec), mesh = buildFloorMesh(e.plan, this.lib, y, this.p.seed + f, e.rings);
-      this.slot[k] = { i: f, mesh, used: this.clock };
+      this.slot[k] = { i: f, mesh, used: this.clock, art: grid.art, day: grid.day };
       (this.tex.image.data as unknown as Uint16Array).set(grid.data, k * grid.data.length);
       for (let l = 0; l < 3; l++) this.tex.addLayerUpdate(k * 3 + l);
       this.tex.needsUpdate = true;

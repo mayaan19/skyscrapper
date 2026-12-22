@@ -1,6 +1,7 @@
 import type { FloorType } from '../state/options';
 import type { Rng } from '../core/rng';
 import { edgeOf, sdf, type Pt } from '../core/poly';
+import { ensureAccess } from './access';
 import { dims, obb, type Cell, type Group, type Planner } from './planner';
 
 type G = Parameters<Group['fn']>[0];
@@ -198,7 +199,7 @@ function pendants(P: Planner, over: string[], v: number, k = 0.55) { for (const 
 const wallItems = (P: Planner, kind: 'office' | 'public' | 'plant') => { const r = P.rng; let k = 0; return () => { k++; if (kind === 'plant') return r.chance(0.3) ? null : r.pick([{ a: 'switchgear' }, { a: 'storageRack', v: 1 }, { a: 'lockers' }, { a: 'cabinetTall', v: 1 }]); if (r.chance(0.25)) return null; const list: { a: string; v?: number; over?: [string, number, number] }[] = kind === 'office' ? [{ a: 'credenza', v: r.int(0, 2), over: ['artL', r.int(0, 1), 1.15] }, { a: 'copier' }, { a: 'waterCooler' }, { a: 'binTrio' }, { a: 'plantTree', v: r.int(0, 2) }, { a: 'lockers' }, { a: 'benchSeat', v: r.int(0, 1), over: ['artL', 0, 1.25] }, { a: 'bookshelf', v: r.int(0, 2) }] : [{ a: 'benchSeat', v: 1, over: ['artL', 1, 1.25] }, { a: 'plantPalm', v: r.int(0, 1) }, { a: 'credenza', v: 1, over: ['artL', 0, 1.15] }, { a: 'sculpture', v: r.int(0, 3) }, { a: 'plantTree', v: r.int(0, 2) }]; return list[(k * 3 + r.int(0, 2)) % list.length]; }; };
 
 // ---- recipes ---------------------------------------------------------------------------------------------------------------------
-const band = (P: Planner, want: number) => Math.min(want, P.depth - 3.1);
+const band = (P: Planner, want: number) => Math.min(want, P.band);
 const RECIPES: Record<FloorType, (P: Planner) => void> = {
   office: (P) => {
     const r = P.rng, D = band(P, r.range(4.4, 5)), dens = P.p.roomLayout === 'cellular' ? 1 : P.p.roomLayout === 'open' ? 0.25 : 0.45 + P.p.interiorDensity * 0.45, open = r.int(0, 3);
@@ -214,7 +215,7 @@ const RECIPES: Record<FloorType, (P: Planner) => void> = {
     P.hug(wallItems(P, 'office'), 0.85); lightOpen(P);
   },
   executive: (P) => { const r = P.rng, D = band(P, 6); if (D > 3.6) rooms(P, D, (i) => (i % 4 === 1 ? ['meeting', 7.6] : i % 6 === 5 ? ['study', 5.2] : ['exec', r.range(5.8, 7)]), { use: (e, n) => n < 4 || (e + 1) % 5 !== 0 || r.chance(0.5), glass: 0.35 }); fill(P, () => [lounge, solo('reception', 1, 0.4, 1.4), loungeS, project, pair, solo('sculpture', r.int(0, 3)), planters(2), plant(r)], { gap: 1.4 }); P.hug(wallItems(P, 'public'), 0.9); lightOpen(P); },
-  conference: (P) => { const r = P.rng, D = band(P, 5.6); if (D > 3.4) rooms(P, D, (i) => [['meeting', 8.4], ['meeting', 6], ['huddle', 3.4], ['meeting', 6.4], ['pantry', 4.6]][i % 5] as [string, number], { glass: 0.85, use: (e, n) => n < 3 || r.chance(0.86) }); fill(P, () => [loungeS, highT, lounge, meetRound, pair, planters(2), solo('kiosk', 0, 0.5, 0.7), plant(r)], { gap: 1.2 }); P.hug(wallItems(P, 'public'), 0.9); lightOpen(P); },
+  conference: (P) => { const r = P.rng, D = band(P, 5.6); if (D > 3.4) rooms(P, D, (i) => [['meeting', 8.4], ['meeting', 6], ['huddle', 3.4], ['meeting', 6.4], ['pantry', 4.6]][i % 5] as [string, number], { glass: 0.85, use: (_e, n) => n < 3 || r.chance(0.86) }); fill(P, () => [loungeS, highT, lounge, meetRound, pair, planters(2), solo('kiosk', 0, 0.5, 0.7), plant(r)], { gap: 1.2 }); P.hug(wallItems(P, 'public'), 0.9); lightOpen(P); },
   suites: (P) => { const r = P.rng, D = band(P, 5.2); if (D > 3.4) rooms(P, D, (i) => [['reception', 5], ['exec', 5.4], ['private', 3.4], ['meeting', 5.6], ['duo', 4.2], ['private', 3.3], ['waiting', 3.6], ['archive', 3]][i % 8] as [string, number], { glass: 0.45 }); fill(P, () => [r.pick([lounge, loungeS]), loungeS, highT, pair, planters(2), plant(r)], { gap: 1.2 }); P.hug(wallItems(P, 'office'), 0.95); lightOpen(P); },
   collab: (P) => { const r = P.rng, D = band(P, 4.2); if (D > 3.3) rooms(P, D, () => r.pick<[string, number]>([['huddle', 3.2], ['meeting', 5], ['lounge', 5], ['pantry', 4.6]]), { use: () => r.chance(0.28), glass: 1 }); fill(P, () => { const l = [creative, project, lounge, highT, meetRound, booths(3)]; for (let i = l.length - 1; i > 0; i--) { const j = r.int(0, i); [l[i], l[j]] = [l[j], l[i]]; } return [...l, booths(2), loungeS, deskRow(2, 1), pair, planters(1), plant(r)]; }, { gap: 1 }); P.hug(wallItems(P, 'office'), 0.8); lightOpen(P); pendants(P, ['highTable'], 0); },
   lounge: (P) => { const r = P.rng, D = band(P, 4.4); if (D > 3.4) rooms(P, D, () => r.pick<[string, number]>([['pantry', 4.8], ['lounge', 5.2], ['huddle', 3.2], ['treatment', 3.6]]), { use: () => r.chance(0.3), glass: 0.8 }); fill(P, () => { const l = [lounge, dine6(1), loungeS, highT, { w: 3.0, d: 2.7, fn: (g: G) => { g('island', 0, 0.2, 0, 1); for (let i = 0; i < 4; i++) g('barStool', -0.9 + i * 0.6, 1.02, PI, 2, 0, 0.2); } }]; const k = r.int(0, 4); return [l[k], l[(k + 1) % 5], l[(k + 3) % 5], loungeS, dine4(0, 0), pair, plant(r)]; }, { gap: 1 }); P.hug(() => r.pick([{ a: 'vending', v: r.int(0, 1) }, { a: 'waterCooler' }, { a: 'kitchenette', v: r.int(0, 1) }, { a: 'binTrio' }, { a: 'bookshelf', v: r.int(0, 2) }, { a: 'plantTree' }, { a: 'benchSeat', over: ['artL', 0, 1.25] as [string, number, number] }]), 1); lightOpen(P); pendants(P, ['island', 'highTable'], 1); },
@@ -238,7 +239,7 @@ const RECIPES: Record<FloorType, (P: Planner) => void> = {
     P.keep(E.x - dx * 6, E.z - dz * 6, Math.atan2(dx, dz), 1.7, 3.8);
     P.keep(E.x - dx * 4.6, E.z - dz * 4.6, Math.atan2(dx, dz), E.ew / 2, 1.4);
     const w = P.m.sys.w;
-    for (const s of [-1, 1]) { const x = P.cx + s * (C.hx + 1.25), n = Math.round((2 * w + 0.9) / 0.95); for (let i = 0; i <= n; i++) { const z = P.cz + P.m.sys.zc - w - 0.45 + (i * (2 * w + 0.9)) / n; if (P.inside(x, z) > 1.2) P.put('turnstile', x, z, PI / 2); } }
+    for (const s of [-1, 1]) { const x = P.cx + s * (C.hx + 1.25), n = Math.max(2, Math.round((2 * w + 0.9) / 1.3)); for (let i = 0; i <= n; i++) { const z = P.cz + P.m.sys.zc - w - 0.45 + (i * (2 * w + 0.9)) / n; if (P.inside(x, z) > 1.2) P.put('turnstile', x, z, PI / 2); } }
     let placed = false;
     for (const sh of ax ? [w + 3.4, -w - 3.4, 6, -6] : [0, 2.4, -2.4]) for (const v of [r.int(0, 2), 1]) { if (placed) break; const x = P.cx + (ax ? Math.sign(dx) * off : sh), z = P.cz + (ax ? sh : Math.sign(dz) * off), q = ax ? (dx > 0 ? -PI / 2 : PI / 2) : dz > 0 ? PI : 0; placed = P.group(x, z, q, 4.6, 2.9, (g) => { g('reception', 0, -0.35, 0, v); for (const s of [-0.85, 0.85]) g('chairTask', s, 0.95, PI, 0, 0, 0.02); }, { core: 0.6, keep: false, pad: 0.5 }); if (placed) { P.plan.rooms.push({ kind: 'desk', name: 'Reception', poly: [], floor: '', tone: 0 }); P.put('ringLight', x, z, 0, 1, P.plan.ceilH); for (let i = 0; i < 6; i++) P.plan.lights.push({ x: x + Math.cos(i) * 0.7, y: P.plan.ceilH - 1.1, z: z + Math.sin(i) * 0.7, c: P.theme.light, p: 0.55, r: 6 }); } }
     fill(P, (d) => (d < 3 ? [lounge, loungeS, solo('sculpture', r.int(0, 3), 0.4, 0.4), planters(2), pair, plant(r)] : [lounge, { w: 2.6, d: 1.6, fn: (g: G) => { g('benchSeat', 0, 0, 0, 1); g('plantPalm', 1.05, 0.45, 0, 0); } }, loungeS, solo('kiosk', 0, 0.6, 0.7), solo('sculpture', r.int(0, 3), 0.5, 0.5), dine4(3, 1), pair, plant(r)]), { gap: 1.9, core: 2.2, from: 2.2, step: 1.1 });
@@ -289,5 +290,6 @@ function wallFittings(P: Planner) {
 export function furnish(P: Planner) {
   RECIPES[P.plan.type](P);
   coreRooms(P);
+  ensureAccess(P);
   wallFittings(P);
 }

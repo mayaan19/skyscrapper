@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import type { Params } from '../state/params';
 import { computeMassing, PLINTH_H, SLAB_T, type Massing } from '../core/massing';
 import { lobbyLine, type LobbyLine } from '../core/lobby';
+import { landingEdge } from '../core/vertical';
 import type { Mode } from '../render/materials';
 import { Ctx, type GeoKind } from './sink';
 import { deriveSpec, storey, type FacadeSpec } from './spec';
-import { buildCore, buildLanding, buildStair } from './core';
+import { buildCore, buildLanding, buildStair, LANDING_MAT } from './core';
 import { buildExo, buildFacade } from './facade';
 import { buildStructure } from './structure';
 import { buildGraffiti, buildGround, type GroundInfo } from './ground';
@@ -150,18 +151,20 @@ export function buildTower(p: Params, mats: MaterialSource): Tower {
   const ground = buildGround(ctx, m, p, spec, line);
   buildStructure(ctx, m, p, spec);
   // structural core, lift landings and stairs run through every storey
-  const lm = { steel: 'steel', bronze: 'frBronze', black: 'frBlack', white: 'frWhite' }[p.liftMat];
+  const lm = LANDING_MAT[p.liftMat];
   for (const L of m.levels) {
     const g = L.i === 0, y0 = g ? PLINTH_H : L.y0, y1 = g ? line.soffitY + 0.02 : L.y1 - SLAB_T;
     ctx.floor = inn.floor = L.i; ctx.lit = inn.lit = L.i;
     const q = buildCore(ctx, inn, m.sys, L.core, L.i, y0, y1, 'core', p);
     for (const l of q.lifts) buildLanding(inn, m.sys, l, y0, y1 - y0, lm);
-    for (const w of q.wells) { if (L.i < w.top) buildStair(inn, m.sys, w, y0, L.y1 - y0, p, false); else landing(inn, m, w, y0); }
+    for (const w of q.wells) { if (L.i < w.top) buildStair(inn, m.sys, w, y0, L.y1 - y0, p, L.i ? m.levels[L.i - 1].h : undefined); else landing(inn, m, w, y0, p); }
   }
   buildFacade(ctx, m, p, spec, m.levels[0].y1 - line.soffitY + 0.03);
   buildExo(ctx, m, p, spec);
   buildTerraces(ctx, m, p, spec);
   const roof = buildRoof(ctx, inn, m, p, spec);
+  // the stair to the deck arrives on a plate of its own
+  if (m.roofAccess) { inn.floor = N; inn.lit = N - 1; landing(inn, m, m.sys.wells[0], roof.deckY, p); }
   buildGraffiti(ctx, ground.spots);
 
   const A = finalize(ctx, mats, N + 1), B = finalize(inn, mats, N + 1);
@@ -176,11 +179,11 @@ export function buildTower(p: Params, mats: MaterialSource): Tower {
 }
 
 /** Topmost landing of a stairwell: slab edge plus a guard rail in front of the open flight. */
-function landing(ctx: Ctx, m: Massing, w: Massing['sys']['wells'][number], y0: number) {
-  const s = m.sys, x0 = s.x + w.x0, z = s.z, y = y0;
+function landing(ctx: Ctx, m: Massing, w: Massing['sys']['wells'][number], y0: number, p: Params) {
+  const s = m.sys, x0 = s.x + w.x0, z = s.z, y = y0, e = s.x + landingEdge(w, m.levels[w.top - 1].h, w.main && p.stairType === 'curved');
   const put = (mat: string, a: number, b: number, c: number, d: number, e: number, f: number) => ctx.b(mat).push(ctx.floor, (a + b) / 2, (c + d) / 2, (e + f) / 2, b - a, 0, 0, 0, d - c, 0, 0, 0, f - e, ctx.lit, ctx.rng.next(), 0, 0);
-  put('concreteI', x0, x0 + 1.32, y - 0.2, y + 0.012, z + w.z0, z + w.z1);
+  put('concreteI', x0, e + 0.01, y - 0.2, y + 0.012, z + w.z0, z + w.z1);
   const zm = (w.z0 + w.z1) / 2;
-  for (const h of [0.35, 0.65, 1.0]) put('steelI', x0 + 1.28, x0 + 1.31, y + h, y + h + 0.03, z + w.z0 + 0.02, z + zm);
-  for (const q of [w.z0 + 0.05, zm]) put('steelI', x0 + 1.275, x0 + 1.315, y, y + 1.03, z + q - 0.02, z + q + 0.02);
+  for (const h of [0.35, 0.65, 1.0]) put('steelI', e - 0.04, e - 0.01, y + h, y + h + 0.03, z + w.z0 + 0.02, z + zm);
+  for (const q of [w.z0 + 0.05, zm]) put('steelI', e - 0.045, e - 0.005, y, y + 1.03, z + q - 0.02, z + q + 0.02);
 }

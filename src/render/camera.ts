@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { CameraId } from '../state/store';
 import type { Tower } from '../build/tower';
-import { edgeOf, offsetSame, sdf, xform, type Pt } from '../core/poly';
-import { PLINTH_H, SLAB_T } from '../core/massing';
+import { bounds, edgeOf, offsetSame, sdf, xform, type Pt } from '../core/poly';
 
 export interface Shot { pos: THREE.Vector3; target: THREE.Vector3; fov: number; walk: boolean }
+/** Tells whether a visitor of radius r fits at (x, z) on the floor in question. */
+export type Fits = (x: number, z: number, r: number) => boolean;
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -26,7 +27,8 @@ function hitDistance(poly: Pt[], x: number, z: number, dx: number, dz: number): 
   return best;
 }
 
-function insideShot(t: Tower, floor: number): Shot {
+/** Best standing point of a floor with the longest view. `fits` keeps it clear of walls and furniture. */
+export function insideShot(t: Tower, floor: number, fits?: Fits): Shot {
   const m = t.massing, i = Math.max(0, Math.min(m.N - 1, floor - 1)), L = m.levels[i], C = L.core;
   const ring = floorOutline(t, i);
   const core: Pt[] = [[C.x - C.hx, C.z + C.hz], [C.x + C.hx, C.z + C.hz], [C.x + C.hx, C.z - C.hz], [C.x - C.hx, C.z - C.hz]];
@@ -38,13 +40,14 @@ function insideShot(t: Tower, floor: number): Shot {
     if (f < 1.6 || c < 1.4) continue;
     if (cols.some((q) => Math.hypot(q[0] - px, q[1] - pz) < 1.5)) continue;
     const s = Math.min(f, 4.6) + Math.min(c, 4.6) - Math.max(0, f - 5) * 0.3 + (px - C.x) * 0.055 + (pz - C.z) * 0.075;
-    if (s > bs) { bs = s; bx = px; bz = pz; }
+    if (s > bs && (!fits || fits(px, pz, 0.5))) { bs = s; bx = px; bz = pz; }
   }
   // look down the longest open run of the floor
   let ang = 0, len = 0;
   for (let k = 0; k < 72; k++) {
     const a = (k / 72) * Math.PI * 2, dx = Math.sin(a), dz = Math.cos(a);
-    const l = Math.min(hitDistance(ring, bx, bz, dx, dz), hitDistance(core, bx, bz, dx, dz) < 1e8 ? 0.7 * hitDistance(core, bx, bz, dx, dz) : 1e9);
+    let l = Math.min(hitDistance(ring, bx, bz, dx, dz), hitDistance(core, bx, bz, dx, dz) < 1e8 ? 0.7 * hitDistance(core, bx, bz, dx, dz) : 1e9);
+    if (fits) { let d = 0.5; while (d < l && fits(bx + dx * d, bz + dz * d, 0.12)) d += 0.4; l = Math.min(l, d + 1.5); }
     if (l > len) { len = l; ang = a; }
   }
   // turn a little towards the glass
@@ -55,7 +58,7 @@ function insideShot(t: Tower, floor: number): Shot {
   return { pos: V(bx, y, bz), target: V(bx + Math.sin(ang) * 8, y - 0.12, bz + Math.cos(ang) * 8), fov: 68, walk: true };
 }
 
-export function shotFor(id: CameraId, t: Tower, floor: number, aspect: number): Shot {
+export function shotFor(id: CameraId, t: Tower, floor: number, aspect: number, fits?: Fits): Shot {
   const m = t.massing, E = m.entrance, H = m.topY, tip = t.tip, S = m.site;
   const at = (n: number, tt: number, y: number) => V(E.x + E.nx * n + E.tx * tt, y, E.z + E.nz * n + E.tz * tt);
   // hero and aerial views orbit the entrance side
@@ -99,84 +102,21 @@ export function shotFor(id: CameraId, t: Tower, floor: number, aspect: number): 
       const y = H + 2 + r * 0.72 + (tip - H > 20 ? 4 : (tip - H) * 0.4);
       return { pos: V(m.pivot[0] + Math.sin(face + 0.62) * (r * 1.35 + 5), y, m.pivot[1] + Math.cos(face + 0.62) * (r * 1.35 + 5)), target: V(m.pivot[0], H + 1.6, m.pivot[1]), fov: 50, walk: false };
     }
+    case 'plan': {
+      // straight down on the opened floor, entrance side at the bottom of the picture
+      const L = m.levels[Math.max(0, Math.min(m.N - 1, floor - 1))], b = bounds(L.bot), fov = 24, half = Math.max((b.z1 - b.z0) / 2, (b.x1 - b.x0) / 2 / aspect) + 2.5, d = half / Math.tan((fov * Math.PI) / 360) + L.h;
+      const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+      return { pos: V(cx, L.y0 + d, cz + d * 0.002), target: V(cx, L.y0, cz), fov, walk: false };
+    }
+    case 'liftLobby': {
+      const i = Math.max(0, Math.min(m.N - 1, floor - 1)), L = m.levels[i], C = L.core, s = m.sys;
+      return { pos: V(C.x + C.hx - 0.5, L.y0 + 1.64, C.z + s.zc + s.w * 0.25), target: V(C.x - C.hx, L.y0 + 1.35, C.z + s.zc - 0.1), fov: 68, walk: true };
+    }
+    case 'stairs': {
+      const i = Math.max(0, Math.min(m.N - 1, floor - 1)), L = m.levels[i], s = m.sys, w = s.wells[0], up = i < w.top;
+      return { pos: V(s.x + w.x0 + 0.42, L.y0 + 1.64, s.z + (up ? w.z1 - 0.5 : w.z0 + 0.45)), target: V(s.x + w.x1, L.y0 + (up ? 2.0 : 0.2), s.z + (up ? w.z0 + 0.7 : w.z1 - 0.5)), fov: 68, walk: true };
+    }
     default:
-      return insideShot(t, floor);
-  }
-}
-
-/** Drag to look, wheel or WASD to walk. Keeps the visitor inside the facade and outside the core. */
-export class WalkControls {
-  enabled = false;
-  yaw = 0;
-  pitch = 0;
-  private keys = new Set<string>();
-  private drag: { x: number; y: number; id: number } | null = null;
-  private tower: Tower | null = null;
-  private floor = 0;
-  changed = false;
-  private cam: THREE.PerspectiveCamera;
-  private el: HTMLElement;
-
-  constructor(cam: THREE.PerspectiveCamera, el: HTMLElement) {
-    this.cam = cam;
-    this.el = el;
-    el.addEventListener('pointerdown', this.down);
-    window.addEventListener('pointermove', this.move);
-    window.addEventListener('pointerup', this.up);
-    el.addEventListener('wheel', this.wheel, { passive: true });
-    window.addEventListener('keydown', this.key);
-    window.addEventListener('keyup', this.keyUp);
-  }
-  begin(t: Tower, floor: number, target: THREE.Vector3) {
-    this.tower = t; this.floor = floor; this.enabled = true;
-    const d = target.clone().sub(this.cam.position).normalize();
-    this.yaw = Math.atan2(d.x, d.z); this.pitch = Math.asin(THREE.MathUtils.clamp(d.y, -1, 1));
-    this.apply();
-  }
-  end() { this.enabled = false; this.keys.clear(); this.drag = null; }
-  private apply() {
-    const c = Math.cos(this.pitch);
-    this.cam.up.set(0, 1, 0);
-    this.cam.lookAt(this.cam.position.x + Math.sin(this.yaw) * c, this.cam.position.y + Math.sin(this.pitch), this.cam.position.z + Math.cos(this.yaw) * c);
-    this.changed = true;
-  }
-  private down = (e: PointerEvent) => { if (this.enabled) this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; };
-  private move = (e: PointerEvent) => {
-    if (!this.enabled || !this.drag || e.pointerId !== this.drag.id) return;
-    this.yaw += (e.clientX - this.drag.x) * 0.0034;
-    this.pitch = THREE.MathUtils.clamp(this.pitch + (e.clientY - this.drag.y) * 0.0034, -1.35, 1.35);
-    this.drag.x = e.clientX; this.drag.y = e.clientY;
-    this.apply();
-  };
-  private up = () => { this.drag = null; };
-  private wheel = (e: WheelEvent) => { if (this.enabled) this.step(-Math.sign(e.deltaY) * 0.6, 0); };
-  private typing = () => { const a = document.activeElement; return a instanceof HTMLInputElement && a.type !== 'range' && a.type !== 'checkbox'; };
-  private key = (e: KeyboardEvent) => { if (this.enabled && !this.typing()) this.keys.add(e.code); };
-  private keyUp = (e: KeyboardEvent) => { this.keys.delete(e.code); };
-  update(dt: number) {
-    if (!this.enabled || !this.keys.size) return;
-    const k = (a: string, b: string) => (this.keys.has(a) || this.keys.has(b) ? 1 : 0);
-    const f = k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'), s = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
-    if (f || s) this.step(f * dt * 5, s * dt * 5);
-  }
-  private step(f: number, s: number) {
-    const t = this.tower;
-    if (!t) return;
-    const L = t.massing.levels[this.floor], C = L.core, ring = floorOutline(t, this.floor);
-    const p = this.cam.position, sn = Math.sin(this.yaw), cs = Math.cos(this.yaw);
-    const ok = (x: number, z: number) => sdf(ring, x, z) > 0.45 && !(Math.abs(x - C.x) < C.hx + 0.4 && Math.abs(z - C.z) < C.hz + 0.4);
-    const nx = p.x + sn * f - cs * s, nz = p.z + cs * f + sn * s;
-    if (ok(nx, nz)) { p.x = nx; p.z = nz; } else if (ok(nx, p.z)) p.x = nx; else if (ok(p.x, nz)) p.z = nz;
-    p.y = Math.min(L.y0 + 1.66, L.y1 - SLAB_T - 0.3);
-    void PLINTH_H;
-    this.changed = true;
-  }
-  dispose() {
-    this.el.removeEventListener('pointerdown', this.down);
-    window.removeEventListener('pointermove', this.move);
-    window.removeEventListener('pointerup', this.up);
-    this.el.removeEventListener('wheel', this.wheel);
-    window.removeEventListener('keydown', this.key);
-    window.removeEventListener('keyup', this.keyUp);
+      return insideShot(t, floor, fits);
   }
 }

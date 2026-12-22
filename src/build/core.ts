@@ -38,15 +38,14 @@ export function stairLook(p: Params, main: boolean): StairLook {
 }
 
 /** One storey of a stairwell with real treads, risers, nosings, stringers, landings, balustrades and wall rails. */
-export function buildStair(ctx: Ctx, s: CoreSys, w: Well, y0: number, h: number, p: Params, top: boolean) {
-  const f = new Frame(ctx, s.x, y0, s.z, 1, 0), L = stairLook(p, w.main), segs = stairSegs(w, h, w.main && p.stairType === 'curved'), T = 0.045;
+export function buildStair(ctx: Ctx, s: CoreSys, w: Well, y0: number, h: number, p: Params, below?: number) {
+  const f = new Frame(ctx, s.x, y0, s.z, 1, 0), L = stairLook(p, w.main), segs = stairSegs(w, h, w.main && p.stairType === 'curved', below), T = 0.045;
   const zm = (w.z0 + w.z1) / 2;
   const post = (x: number, z: number, y: number, H = 1.0) => f.rod(L.rail, [x, y, z], [x, y + H, z], 0.034);
   const nosing = (g: Seg, x: number, y: number) => f.box('nosingI', x - 0.004 + (g.dir > 0 ? 0 : -0.028), x + 0.028 + (g.dir > 0 ? 0 : -0.024), y - 0.012, y + 0.0035, g.z0 + 0.05, g.z1 - 0.05);
   for (const g of segs) {
     if (g.k === 'flat') {
       const yy = g.y0, door = g.y0 === 0;
-      if (door && !top) { /* storey landing doubles as the slab edge */ }
       f.box(L.tread, g.x0, g.x1, yy - 0.05, yy + (door ? 0.012 : 0), g.z0, g.z1); f.box(L.soffit, g.x0, g.x1, yy - 0.2, yy - 0.05, g.z0, g.z1);
       if (!door && g.dir > 0) { f.rod(L.rail, [g.x0 + 0.05, yy + 0.95, w.z0 + 0.07], [g.x1 - 0.07, yy + 0.95, w.z0 + 0.07], 0.042); f.rod(L.rail, [g.x1 - 0.07, yy + 0.95, w.z0 + 0.07], [g.x1 - 0.07, yy + 0.95, w.z1 - 0.07], 0.042); f.rod(L.rail, [g.x1 - 0.07, yy + 0.95, w.z1 - 0.07], [g.x0 + 0.05, yy + 0.95, w.z1 - 0.07], 0.042); }
       if (w.main && p.stairType === 'industrial' && !door) f.box('metalB', g.x0, g.x0 + 0.06, yy - 0.24, yy, g.z0, g.z1);
@@ -93,12 +92,14 @@ export function buildStair(ctx: Ctx, s: CoreSys, w: Well, y0: number, h: number,
   f.box('metalW', w.x1 - 0.1, w.x1 - 0.005, h * 0.5 + 1.95, h * 0.5 + 2.02, zm - 0.3, zm + 0.3); f.box('stairGlow', w.x1 - 0.09, w.x1 - 0.015, h * 0.5 + 1.938, h * 0.5 + 1.95, zm - 0.28, zm + 0.28);
 }
 
+/** Landing surrounds and doors, as interior materials so that they take the light of their floor. */
+export const LANDING_MAT: Record<Params['liftMat'], string> = { steel: 'steelI', bronze: 'bronzeI', black: 'metalB', white: 'metalW' };
 /** Lift landing surround: jambs, sill, transom panel for the position display and call plate. Leaves are animated by the lift system. */
 export function buildLanding(ctx: Ctx, s: CoreSys, l: CoreSys['shafts'][number], y0: number, h: number, mat: string) {
   const f = new Frame(ctx, s.x, y0, s.z, 1, 0), dh = Math.min(DOOR_H, h - 0.35), w = DOOR_W + (l.service ? 0.4 : 0), o = l.out, F = l.face;
   const box = (m: string, x0: number, x1: number, a: number, b: number, n0: number, n1: number) => f.box(m, x0, x1, a, b, F + Math.min(o * n0, o * n1), F + Math.max(o * n0, o * n1));
   for (const e of [-1, 1]) { const x = l.x + e * (w / 2); box(mat, Math.min(x, x + e * 0.11), Math.max(x, x + e * 0.11), 0, dh + 0.12, -0.2, 0.028); }
-  box(mat, l.x - w / 2, l.x + w / 2, dh, dh + 0.12, -0.2, 0.028); box('steel', l.x - w / 2, l.x + w / 2, -0.012, 0.008, -0.25, 0.0);
+  box(mat, l.x - w / 2, l.x + w / 2, dh, dh + 0.12, -0.2, 0.028); box('steelI', l.x - w / 2, l.x + w / 2, -0.012, 0.008, -0.25, 0.0);
   box('plasB', l.x - 0.17, l.x + 0.17, dh + 0.17, dh + 0.33, 0, 0.022);
   if (!l.service) { const x = l.x + (w / 2 + 0.34); box(mat, x - 0.06, x + 0.06, 0.95, 1.35, 0, 0.012); for (const y of [1.1, 1.2]) { box('chrome', x - 0.022, x + 0.022, y - 0.022, y + 0.022, 0.012, 0.018); box('glowW', x - 0.014, x + 0.014, y - 0.014, y + 0.014, 0.018, 0.0195); } }
 }

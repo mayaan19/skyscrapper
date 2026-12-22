@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Engine, type EngineOptions } from './render/engine';
-import { store, useStatus } from './state/store';
+import { store, useExplore, useStatus, useView } from './state/store';
+import { ExploreHud, Keypad, type WalkActions } from './ui/ExploreHud';
 import { Hud } from './ui/Hud';
 import { Panel } from './ui/Panel';
 
@@ -16,7 +17,11 @@ export default function App() {
   const engine = useRef<Engine | null>(null);
   const [error, setError] = useState('');
   const [opts] = useState(optionsFromUrl);
-  const { ready } = useStatus();
+  const { ready } = useStatus(), { explore } = useView(), { keypad } = useExplore();
+  const [act] = useState<WalkActions>(() => {
+    const walk = () => engine.current?.walk;
+    return { resume: () => walk()?.play('here'), goto: (p) => { walk()?.goto(p); walk()?.play('here'); }, choose: (i) => walk()?.choose(i), closePad: () => walk()?.closePad() };
+  });
 
   useEffect(() => {
     if (!host.current) return;
@@ -41,10 +46,11 @@ export default function App() {
 
   return (
     <main className="fixed inset-0 overflow-hidden bg-[#8f9aa3]">
-      <div ref={host} className={opts.ui ? 'absolute inset-0 md:right-[388px]' : 'absolute inset-0'} />
+      <div ref={host} className={opts.ui && !explore ? 'absolute inset-0 md:right-[388px]' : 'absolute inset-0'} />
       {!ready && !error && <p role="status" className="absolute inset-0 grid place-items-center text-[15px] text-black/70 md:right-[388px]">Raising the tower</p>}
       {error && <p role="alert" className="absolute inset-0 grid place-items-center px-8 text-center text-[15px] text-black/80 md:right-[388px]">{error}</p>}
-      {opts.ui && <><Hud /><Panel onExport={onExport} /></>}
+      {opts.ui && <div className={explore ? 'hidden' : 'contents'}><Hud /><Panel onExport={onExport} />{keypad && !explore && <div className="fixed inset-0 z-30 md:right-[388px]"><Keypad act={act} /></div>}</div>}
+      {opts.ui && explore && <ExploreHud act={act} />}
     </main>
   );
 }

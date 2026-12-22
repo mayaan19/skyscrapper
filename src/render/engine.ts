@@ -8,7 +8,8 @@ import { buildTower, type Tower } from '../build/tower';
 import { bounds, sdf } from '../core/poly';
 import { clamp, lerp } from '../core/rng';
 import { Atmosphere, type AtmosphereState } from './atmosphere';
-import { shotFor, WalkControls } from './camera';
+import { shotFor } from './camera';
+import { Explorer } from '../game/explorer';
 import { MaterialLibrary } from './materials';
 import { Post } from './post';
 import { patchShadowChunks, shadowJitter, SunCascades } from './shadows';
@@ -42,7 +43,7 @@ export class Engine {
   private post: Post;
   private cascades: SunCascades;
   private orbit: OrbitControls;
-  private walk: WalkControls;
+  readonly walk: Explorer;
   private ground: THREE.Mesh;
   readonly interiors: Interiors;
   private probeRT: THREE.WebGLCubeRenderTarget[] = [];
@@ -50,6 +51,9 @@ export class Engine {
   private probeAt = new THREE.Vector3(1e9, 0, 0);
   private probeFace = -1;
   private probeFlip = 0;
+  private probeZone = '';
+  private spot = '';
+  private probeCar = 0;
   private adapt = 1;
   private needRefurnish = false;
   private host: HTMLElement;
@@ -136,7 +140,8 @@ export class Engine {
     this.orbit.screenSpacePanning = true;
     this.orbit.addEventListener('change', () => { this.moving = true; });
     this.orbit.addEventListener('start', () => { this.tween = null; });
-    this.walk = new WalkControls(this.camera, canvas);
+    this.walk = new Explorer(this.camera, canvas, this.interiors, this.lib);
+    this.scene.add(this.walk.group);
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -162,8 +167,11 @@ export class Engine {
       this.v = v;
       if (v.quality !== o.quality) this.applyQuality();
       if (v.hideAbove !== o.hideAbove || v.section !== o.section || v.sectionPos !== o.sectionPos || v.showCeilings !== o.showCeilings || v.showFurniture !== o.showFurniture || (v.floor !== o.floor && v.hideAbove)) this.applyCuts();
-      if (v.cameraNonce !== o.cameraNonce) this.goto(v.camera, v.floor);
-      else if (v.floor !== o.floor && this.walk.enabled) this.goto('inside', v.floor, 0.35);
+      if (v.explore !== o.explore) { if (v.explore) this.startWalk(); else this.stopWalk(); }
+      else if (v.cameraNonce !== o.cameraNonce) this.goto(v.camera, v.floor);
+      // the floor also changes while someone walks upstairs; only a request from outside moves the visitor
+      else if (v.floor !== o.floor && this.walk.enabled && this.tower && v.floor - 1 !== Math.min(this.walk.level, this.tower.massing.N - 1)) { if (this.walk.game) this.walk.goto(v.floor - 1); else this.goto('inside', v.floor); }
+      if (v.fov !== o.fov) this.walk.refresh();
       this.moving = true;
     }
   };
@@ -206,7 +214,7 @@ export class Engine {
     this.tower = t;
     this.scene.add(t.group, t.inner);
     t.group.updateMatrixWorld(true); t.inner.updateMatrixWorld(true);
-    this.interiors.reset(t, this.p); this.probeAt.set(1e9, 0, 0);
+    this.interiors.reset(t, this.p); this.probeAt.set(1e9, 0, 0); this.walk.attach(t, this.p);
     const m = t.massing, sh = this.lib.shared, S = m.site;
 
     // plan distance field for contact shading and daylight fall-off
@@ -235,10 +243,13 @@ export class Engine {
     this.applyCuts();
     store.setStatus({
       height: m.topY + this.p.parapet, tip: t.tip, floors: m.N, gfa: m.gfa, tris: Math.round(t.tris), buildMs: Math.round(t.buildMs),
-      podiumFloors: m.nPodium + 1, ready: true, types: this.interiors.types, furnished: 0, lifts: m.sys.shafts.length, stairs: m.sys.wells.length,
+      podiumFloors: m.nPodium + 1, ready: true, types: this.interiors.types, furnished: 0, lifts: m.sys.shafts.length, stairs: m.sys.wells.length, roofDeck: m.roofAccess,
     });
+    const spot = `${m.entrance.x.toFixed(0)} ${m.entrance.z.toFixed(0)} ${this.v.camera === 'roof' ? m.topY.toFixed(0) : ''}`;
     if (first) this.goto(this.v.camera, this.v.floor, 0);
-    else if (this.walk.enabled) this.goto('inside', this.v.floor, 0);
+    // viewpoints that belong to the entrance or the roof follow when those move
+    else if (!this.walk.enabled && spot !== this.spot && ['approach', 'entrance', 'street', 'roof'].includes(this.v.camera)) this.goto(this.v.camera, this.v.floor, 0.7);
+    this.spot = spot;
     this.moving = true;
   }
 
@@ -247,6 +258,7 @@ export class Engine {
     if (!t) return;
     const at = this.v.hideAbove ? clamp(this.v.floor - 1, 0, t.massing.N - 1) : null;
     t.cut(at); this.interiors.cut(at, this.v.showCeilings, this.v.showFurniture);
+    if (this.walk.lifts) { this.walk.lifts.cut(at); this.walk.lifts.showAll = this.v.section || this.v.hideAbove; }
     if (this.v.section) {
       const r = Math.max(...t.massing.base.map((q) => Math.abs(q[0])));
       this.plane.set(new THREE.Vector3(-1, 0, 0), this.v.sectionPos * r + 0.013);
@@ -309,11 +321,13 @@ export class Engine {
   // ---- camera --------------------------------------------------------------------------
   goto(id: CameraId, floor: number, dur = 1.25) {
     if (!this.tower) return;
-    const s = shotFor(id, this.tower, floor, this.camera.aspect);
-    const cut = dur === 0 || s.walk !== this.walk.enabled || (s.walk && Math.abs(s.pos.y - this.camera.position.y) > 9);
+    const W = this.walk.world, y = W?.floorY(clamp(floor - 1, 0, this.tower.massing.N - 1)) ?? 0;
+    const s = shotFor(id, this.tower, floor, this.camera.aspect, W ? (x, z, r) => W.free(x, z, y, 1.75, [], r) : undefined);
+    // a flight through walls and floors helps nobody: views inside the building switch at once
+    const cut = dur === 0 || s.walk || this.walk.enabled;
     this.walk.end();
     if (cut) { this.tween = null; this.place(s.pos, s.target, s.fov, s.walk); return; }
-    const t0 = s.walk ? this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(8)) : this.orbit.target.clone();
+    const t0 = this.orbit.target.clone();
     this.orbit.enabled = false;
     this.tween = { t: 0, dur, p0: this.camera.position.clone(), p1: s.pos, t0, t1: s.target, f0: this.camera.fov, f1: s.fov, walk: s.walk };
   }
@@ -325,15 +339,20 @@ export class Engine {
     this.orbit.target.copy(target);
     this.orbit.enabled = !walk;
     this.camera.lookAt(target);
-    if (walk && this.tower) this.walk.begin(this.tower, clamp(store.view.floor - 1, 0, this.tower.massing.N - 1), target);
+    if (walk && this.tower) this.walk.begin(pos, target, clamp(store.view.floor - 1, 0, this.tower.massing.N - 1));
     else this.orbit.update();
     this.moving = true;
   }
 
+  /** First-person walk. Runs inside the click that asked for it, as pointer lock requires. */
+  private startWalk() { this.tween = null; this.orbit.enabled = false; this.walk.play('here'); this.moving = true; }
+  private stopWalk() { const i = this.v.floor; this.walk.stop(); this.goto(this.v.camera, i, 0); }
+
   private clip() {
     const c = this.camera, t = this.tower;
     let near = 0.5;
-    if (this.walk.enabled) near = 0.05;
+    if (this.walk.enabled) near = this.walk.zone === 'outside' || this.walk.zone === 'roof' ? 0.14 : 0.05;
+    else if (t && this.v.hideAbove && c.position.y > t.massing.levels[clamp(this.v.floor - 1, 0, t.massing.N - 1)].y1 + 4 && this.v.camera === 'plan') near = (c.position.y - t.massing.levels[clamp(this.v.floor - 1, 0, t.massing.N - 1)].y1) * 0.6;
     else if (t) {
       const p = c.position, S = t.massing.site;
       const out = Math.max(0, -sdf(t.massing.base, p.x, p.z)), above = Math.max(0, p.y - t.tip);
@@ -357,9 +376,9 @@ export class Engine {
     const heavy = (this.tower?.buildMs ?? 0) > 90;
     if (this.needBuild && (!this.tower || !heavy || now - this.changedAt > 90)) this.rebuild();
     if (!this.tower) return;
-    if (this.needApply) { this.needApply = false; this.lib.apply(this.p); this.moving = true; }
+    if (this.needApply) { this.needApply = false; this.lib.apply(this.p); this.walk.tune(this.p); this.moving = true; }
     if (this.needLight) this.relight();
-    if (this.needRefurnish) { this.needRefurnish = false; this.interiors.reset(this.tower, this.p); this.applyCuts(); this.probeAt.set(1e9, 0, 0); store.setStatus({ types: this.interiors.types }); }
+    if (this.needRefurnish) { this.needRefurnish = false; this.interiors.reset(this.tower, this.p); this.walk.refurnish(this.p); this.applyCuts(); this.probeAt.set(1e9, 0, 0); store.setStatus({ types: this.interiors.types }); }
     this.stream(this.opts.manual ? 1e9 : 7);
 
     if (this.tween) {
@@ -377,6 +396,7 @@ export class Engine {
       this.walk.update(dt);
       if (this.walk.changed) { this.walk.changed = false; this.moving = true; }
     } else {
+      this.walk.update(dt);
       this.orbit.autoRotate = this.v.autoRotate;
       this.orbit.autoRotateSpeed = 0.55;
       this.orbit.update(dt);
@@ -411,15 +431,21 @@ export class Engine {
     const t = this.tower!, m = t.massing, c = this.camera.position, N = m.N;
     const floorAt = (y: number) => { let i = 0; while (i < N - 1 && m.levels[i].y1 <= y) i++; return i; };
     let want: number[] = [], inside = false;
-    if (this.walk.enabled) { want = [clamp(store.view.floor - 1, 0, N - 1)]; inside = true; } else {
+    const w = this.walk, wl = Math.min(w.level, N - 1);
+    if (w.enabled) {
+      inside = w.zone !== 'outside' && w.zone !== 'roof' && w.level < N;
+      // a moving lift prepares its destination, the stairs show the storeys above and below
+      want = w.zone === 'outside' ? [0, 1] : w.car ? [w.car.moving ? w.car.to : wl] : w.zone === 'stairs' ? [wl, wl + 1, wl - 1] : [wl];
+    } else {
       const near = -sdf(m.base, c.x, c.z), f = floorAt(clamp(c.y + (this.orbit.target.y - c.y) * 0.25, 0, m.topY - 0.1));
       if (this.v.hideAbove) want.push(clamp(this.v.floor - 1, 0, N - 1));
       if (near < 30 && c.y < t.tip + 10) want.push(f, f + 1, f - 1, f + 2);
       if (this.v.section) { const g = floorAt(clamp(this.orbit.target.y, 0, m.topY - 0.1)); want.push(g, g + 1, g - 1, g - 2); }
     }
     if (this.interiors.want(want, this.opts.manual ? 4 : 1)) { this.moving = true; this.cascades.invalidate(); this.probeAt.set(1e9, 0, 0); }
-    t.inner.visible = inside || this.v.hideAbove || this.v.section || c.y > m.topY - 2;
-    this.interiors.setFar(!inside);
+    t.inner.visible = inside || ((this.v.hideAbove || this.v.section) && this.p.stairShow) || c.y > m.topY - 2 || (c.y < 16 && -sdf(m.base, c.x, c.z) < 34);
+    // wings of L, U and T plans look at each other through the glass
+    this.interiors.setFar(!inside || ['L', 'U', 'T'].includes(this.p.shape));
     const was = this.interiors.furnished;
     if (this.interiors.step(ms) || this.interiors.furnished !== was) { this.moving = true; store.setStatus({ furnished: this.interiors.furnished }); }
     // eyes adapt to rooms that are darker than the street
@@ -430,7 +456,10 @@ export class Engine {
 
   /** Reflection probe of the current room, refreshed one or two cube faces per frame while walking. */
   private probe(inside: boolean) {
-    const sh = this.lib.shared, c = this.camera.position;
+    const sh = this.lib.shared, c = this.camera.position, w = this.walk, lv = Math.min(w.level, this.tower!.massing.N - 1), zone = w.car ? 'cabin' : w.zone;
+    // the room a passenger sees mirrored travels with the lift
+    if (w.car && this.probeZone === 'cabin') { const d = w.car.y - this.probeCar; if (d) { sh.uProbeP.value.y += d; sh.uProbeMin.value.y += d; sh.uProbeMax.value.y += d; this.probeAt.y += d; } this.probeCar = w.car.y; }
+    if (zone !== this.probeZone) { this.probeZone = zone; this.probeCar = w.car?.y ?? 0; this.probeAt.set(1e9, 0, 0); }
     if (!inside) { if (sh.uProbeP.value.w) { sh.uProbeP.value.w = 0; this.probeAt.set(1e9, 0, 0); this.probeFace = -1; } return; }
     if (this.probeFace < 0) { if (this.probeAt.distanceTo(c) < 1.5) return; this.probeFace = 0; this.probeAt.copy(c); this.probeCam[this.probeFlip].position.copy(c); }
     const cube = this.probeCam[this.probeFlip], rt = this.probeRT[this.probeFlip], r = this.renderer;
@@ -444,7 +473,11 @@ export class Engine {
     this.probeFace = -1; this.probeFlip = 1 - this.probeFlip;
     sh.uProbe.value = rt.texture; sh.uProbeP.value.set(this.probeAt.x, this.probeAt.y, this.probeAt.z, 1);
     // room extent for the parallax correction, measured with rays through the floor plan
-    const i = clamp(store.view.floor - 1, 0, this.tower!.massing.N - 1), pl = this.interiors.plan(i), ray = (dx: number, dz: number) => { let d = 0.3; for (; d < 40; d += 0.25) { const x = c.x + dx * d, z = c.z + dz * d; if (pl.inside(x, z) < 0 || pl.walls.some((w) => { const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), tx = (w.b[0] - w.a[0]) / L, tz = (w.b[1] - w.a[1]) / L, u = (x - w.a[0]) * tx + (z - w.a[1]) * tz; return u > 0 && u < L && Math.abs((x - w.a[0]) * -tz + (z - w.a[1]) * tx) < 0.16; }) || pl.core.walls.some((w) => x - pl.cx > w.x0 && x - pl.cx < w.x1 && z - pl.cz > w.z0 && z - pl.cz < w.z1)) break; } return d; };
+    const i = lv, s = this.tower!.massing.sys;
+    if (w.car) { const q = w.car, a = q.cz - q.s.out * q.back, b = q.cz - q.s.out * 0.42; sh.uProbeMin.value.set(q.cx - q.half, q.y, Math.min(a, b)); sh.uProbeMax.value.set(q.cx + q.half, q.y + 2.42, Math.max(a, b)); this.moving = true; return; }
+    const well = w.zone === 'stairs' ? s.wells.find((q) => c.x > s.x + q.x0 && c.x < s.x + q.x1 && c.z > s.z + q.z0 && c.z < s.z + q.z1) : undefined;
+    if (well) { sh.uProbeMin.value.set(s.x + well.x0, c.y - 3.4, s.z + well.z0); sh.uProbeMax.value.set(s.x + well.x1, c.y + 2.6, s.z + well.z1); this.moving = true; return; }
+    const pl = this.interiors.plan(i), ray = (dx: number, dz: number) => { let d = 0.3; for (; d < 40; d += 0.25) { const x = c.x + dx * d, z = c.z + dz * d; if (pl.inside(x, z) < 0 || pl.walls.some((w) => { const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), tx = (w.b[0] - w.a[0]) / L, tz = (w.b[1] - w.a[1]) / L, u = (x - w.a[0]) * tx + (z - w.a[1]) * tz; return u > 0 && u < L && Math.abs((x - w.a[0]) * -tz + (z - w.a[1]) * tx) < 0.16; }) || pl.core.walls.some((w) => x - pl.cx > w.x0 && x - pl.cx < w.x1 && z - pl.cz > w.z0 && z - pl.cz < w.z1)) break; } return d; };
     const y = this.interiors.baseY(i); sh.uProbeMin.value.set(c.x - ray(-1, 0), y, c.z - ray(0, -1)); sh.uProbeMax.value.set(c.x + ray(1, 0), y + pl.ceilH, c.z + ray(0, 1));
     this.moving = true;
   }
@@ -476,12 +509,14 @@ export class Engine {
     this.tick(0.016, now);
     for (let i = 1; i < frames; i++) { this.moving = false; this.draw(false); }
   }
+  /** Runs the walk without drawing, for automated checks of movement, doors and lifts. */
+  simulate(seconds: number, dt = 1 / 60) { this.sync(); for (let t = 0; t < seconds; t += dt) this.walk.update(dt); }
   get info() { return { frames: this.frameNo, size: [this.w, this.h], ...this.renderer.info.render, near: this.camera.near }; }
 
   async exportGLB() {
     if (!this.tower) return;
     const { exportTower } = await import('./export');
-    await exportTower(this.tower, this.lib, this.lab, this.p);
+    await exportTower(this.tower, this.lib, this.lab, this.p, this.walk.entry ? [this.walk.entry.group] : []);
   }
 
   dispose() {

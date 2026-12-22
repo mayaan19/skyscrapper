@@ -23,7 +23,7 @@ export function ShapeIcon({ id }: { id: ShapeId }) {
   return <svg viewBox="0 0 24 24" className="size-6" aria-hidden><path d={d[id]} {...P} /></svg>;
 }
 
-export type TabIcon = 'presets' | 'shape' | 'style' | 'facade' | 'ground' | 'roof' | 'weather' | 'imperfect' | 'light' | 'camera';
+export type TabIcon = 'presets' | 'shape' | 'style' | 'facade' | 'ground' | 'roof' | 'interior' | 'lifts' | 'weather' | 'imperfect' | 'light' | 'camera';
 export function Icon({ id }: { id: TabIcon }) {
   const d: Record<TabIcon, string> = {
     presets: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
@@ -32,6 +32,8 @@ export function Icon({ id }: { id: TabIcon }) {
     facade: 'M4 4h16v16H4zM4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16',
     ground: 'M3 20h18M6 20v-4h12v4M8.5 16V9h7v7M7 9h10M10.5 16v-3h3v3',
     roof: 'M4 21V11h16v10M4 11l0-2h16v2M8 9V6h5v3M17 9V3M15.5 3h3',
+    interior: 'M3 20v-7a2 2 0 012-2h14a2 2 0 012 2v7M3 16.5h18M6 11V7.5a2 2 0 012-2h8a2 2 0 012 2V11M12 5.5V11',
+    lifts: 'M4 3h16v18H4zM12 3v18M7.2 10.5L8.6 8 10 10.5M14 13.5l1.4 2.5 1.4-2.5',
     weather: 'M7 14a4 4 0 01.6-7.9A5 5 0 0117 7.5a3.3 3.3 0 010 6.5zM8 17l-1 3M12.5 17l-1 3M17 17l-1 3',
     imperfect: 'M4 4h16v16H4zM12 4l-2 5 3 2-3 3 2 6M10 9L4 8M13 11l7-2M10 14l-6 3',
     light: 'M12 7.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9zM12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8',

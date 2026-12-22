@@ -4,7 +4,8 @@ import {
   DEFAULTS, HERO_PRESETS, randomParams, shapePatch, STYLE_PRESETS, type Params, type ShapeId, type StyleId,
 } from '../state/params';
 import { store, useParams, useStatus, useView, type CameraId } from '../state/store';
-import { Button, Choice, Color, Group, Segmented, Slider, Switch, Toggle } from './controls';
+import { GroundTab, InteriorTab, LiftTab, RoofTab } from './BuildingTabs';
+import { Button, Choice, Color, Group, Range, Segmented, Slider, Switch, Toggle, ViewToggle } from './controls';
 import { Icon, ShapeIcon, type TabIcon } from './icons';
 
 const SHAPES: { id: ShapeId; name: string }[] = [
@@ -25,7 +26,8 @@ const STYLES: { id: StyleId; name: string; note: string }[] = [
 type Tab = { id: TabIcon; name: string; title: string };
 const TABS: Tab[] = [
   { id: 'presets', name: 'Presets', title: 'Presets' }, { id: 'shape', name: 'Shape', title: 'Shape' }, { id: 'style', name: 'Style', title: 'Style' },
-  { id: 'facade', name: 'Facade', title: 'Facade' }, { id: 'ground', name: 'Ground', title: 'Ground and base plate' }, { id: 'roof', name: 'Roof', title: 'Roof' },
+  { id: 'facade', name: 'Facade', title: 'Facade' }, { id: 'ground', name: 'Entrance', title: 'Entrance and base' }, { id: 'roof', name: 'Roof', title: 'Roof' },
+  { id: 'interior', name: 'Interiors', title: 'Interiors' }, { id: 'lifts', name: 'Lifts', title: 'Lifts and stairs' },
   { id: 'weather', name: 'Weathering', title: 'Weathering' }, { id: 'imperfect', name: 'Imperfections', title: 'Imperfections' },
   { id: 'light', name: 'Lighting', title: 'Lighting' }, { id: 'camera', name: 'Camera', title: 'Camera' },
 ];
@@ -110,25 +112,6 @@ function FacadeTab() {
         <Color k="frameColor" label="Frame" swatches={['#a3a9ad', '#c9ccca', '#4d5256', '#6b5b48', '#35302b']} />
         <Color k="panelColor" label="Panel" swatches={['#7d878d', '#e6e3dc', '#aeb6ba', '#756347', '#8a6a5b']} />
         <Color k="stoneColor" label="Stone and concrete" swatches={['#cfc2a8', '#cfae98', '#b9b1a4', '#aba69c', '#8f8b84']} />
-      </Group>
-    </>
-  );
-}
-
-function RoofTab({ p }: { p: Params }) {
-  const s = p.crown === 'sloped', note = 'needs a flat top';
-  return (
-    <>
-      <Group title="Crown">
-        <Choice k="crown" label="Roof form" options={[{ id: 'flat', name: 'Flat' }, { id: 'stepped', name: 'Stepped' }, { id: 'sloped', name: 'Sloped' }]} />
-        <Slider k="parapet" label="Parapet height" min={0.9} max={5} step={0.1} unit="m" />
-      </Group>
-      <Group title="Roof equipment">
-        <Toggle k="penthouse" label="Mechanical penthouse" disabled={s} note={note} />
-        <Toggle k="helipad" label="Helipad" disabled={s} note={note} />
-        <Toggle k="waterTank" label="Water tank" disabled={s} note={note} />
-        <Toggle k="railing" label="Roof railing" disabled={s} note={note} />
-        <Toggle k="spire" label="Spire" /><Toggle k="antenna" label="Antenna mast" />
       </Group>
     </>
   );
@@ -242,12 +225,24 @@ function CameraTab() {
           options={[{ id: 'performance', name: 'Fast' }, { id: 'balanced', name: 'Balanced' }, { id: 'ultra', name: 'Ultra' }]} />
         <p className="text-[12px] leading-snug text-dim">The image keeps refining while the camera rests.</p>
       </Group>
+      <Group title="On foot">
+        <Range label="Mouse sensitivity" min={0.2} max={3} step={0.05} value={v.sens} onChange={(x) => store.setView({ sens: x })} show={`${Math.round(v.sens * 100)}%`} />
+        <Range label="Walking speed" min={1} max={5} step={0.1} value={v.walk} onChange={(x) => store.setView({ walk: x })} show={`${v.walk.toFixed(1)} m/s`} />
+        <Range label="Running speed" min={2.5} max={10} step={0.1} value={v.sprint} onChange={(x) => store.setView({ sprint: x })} show={`${v.sprint.toFixed(1)} m/s`} />
+        <Range label="Field of view" min={50} max={100} step={1} value={v.fov} onChange={(x) => store.setView({ fov: x })} show={`${v.fov}°`} />
+        <ViewToggle label="Invert vertical look" on={v.invertY} onChange={(x) => store.setView({ invertY: x })} />
+        <ViewToggle label="Collisions" on={v.collide} onChange={(x) => store.setView({ collide: x })} />
+        <ViewToggle label="Jumping" on={v.jump} onChange={(x) => store.setView({ jump: x })} />
+        <ViewToggle label="Crouching" on={v.crouch} onChange={(x) => store.setView({ crouch: x })} />
+        <ViewToggle label="Head movement" on={v.bob} onChange={(x) => store.setView({ bob: x })} />
+      </Group>
       <Group title="Controls">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[12.5px] text-dim">
           <dt className="text-soft">Drag</dt><dd>orbit, or look around when inside</dd>
           <dt className="text-soft">Right drag</dt><dd>pan</dd>
           <dt className="text-soft">Wheel</dt><dd>zoom, or walk when inside</dd>
           <dt className="text-soft">W A S D</dt><dd>walk when inside</dd>
+          <dt className="text-soft">E</dt><dd>doors and lifts when inside</dd>
         </dl>
       </Group>
     </>
@@ -303,7 +298,10 @@ export function Panel({ onExport }: { onExport: () => void }) {
           {tab === 'shape' && <ShapeTab p={p} />}
           {tab === 'style' && <StyleTab p={p} />}
           {tab === 'facade' && <FacadeTab />}
-          {tab === 'roof' && <RoofTab p={p} />}
+          {tab === 'ground' && <GroundTab />}
+          {tab === 'roof' && <RoofTab />}
+          {tab === 'interior' && <InteriorTab />}
+          {tab === 'lifts' && <LiftTab />}
           {tab === 'weather' && <WeatherTab />}
           {tab === 'imperfect' && <ImperfectTab />}
           {tab === 'light' && <LightTab p={p} />}

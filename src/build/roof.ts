@@ -6,6 +6,7 @@ import { Frame, type Ctx, type V3 } from './sink';
 import type { FacadeSpec } from './spec';
 import { bayCount, buildParapet, cornerSection, cornerSizes, EdgeFrame } from './facade';
 import { buildCrown } from './crowns';
+import { landingEdge } from '../core/vertical';
 import { obb, type Obb } from '../interior/planner';
 
 export interface RoofInfo { tip: number; deckY: number; solids: Obb[]; ring: Pt[]; inset: number }
@@ -147,7 +148,7 @@ export function buildRoof(ctx: Ctx, inn: Ctx, m: Massing, p: Params, s: FacadeSp
   const y = yR + DECK;
   const W = new Frame(ctx, C.x, y, C.z, 1, 0);
   const inside = (x: number, z: number, q: number) => sdf(ring, x, z) > Math.abs(s.wIn) + q;
-  const taken: { x: number; z: number; hx: number; hz: number }[] = [];
+  const taken: { x: number; z: number; hx: number; hz: number; open?: boolean }[] = [];
   const free = (x: number, z: number, hx: number, hz: number, q = 0.9) => {
     for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1], [0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) if (!inside(x + a * hx, z + b * hz, q)) return false;
     return taken.every((t) => Math.abs(t.x - x) > t.hx + hx + 0.5 || Math.abs(t.z - z) > t.hz + hz + 0.5);
@@ -178,6 +179,16 @@ export function buildRoof(ctx: Ctx, inn: Ctx, m: Massing, p: Params, s: FacadeSp
     for (const q of [1, -1]) {
       if (q > 0) { W.box('panel', -hx, dc - 0.5, 0.3, ph, hz - wt, hz, 4); W.box('panel', dc + 0.5, hx, 0.3, ph, hz - wt, hz, 4); W.box('panel', dc - 0.5, dc + 0.5, 2.36, ph, hz - wt, hz, 4); } else W.box('panel', -hx, hx, 0.3, ph, -hz, -hz + wt, 4);
       W.box('panel', q > 0 ? hx - wt : -hx, q > 0 ? hx : -hx + wt, 0.3, ph, -hz + wt, hz - wt, 4);
+    }
+    if (up) {
+      // guard rail around the stair opening in the machine room, open towards the landing
+      const e = landingEdge(w0, L.h, p.stairType === 'curved'), pts: Pt[] = [[bx + w0.x0, bz + w0.z0 - 0.06], [bx + w0.x1 + 0.06, bz + w0.z0 - 0.06], [bx + w0.x1 + 0.06, bz + w0.z1 + 0.06], [bx + e, bz + w0.z1 + 0.06]];
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(len / 1.4));
+        for (const [h, d] of [[1.05, 0.045], [0.55, 0.032], [0.1, 0.05]]) ctx.strut('steel', [a[0], y + h, a[1]], [b[0], y + h, b[1]], d);
+        for (let k = i ? 1 : 0; k <= n; k++) { const q: Pt = [lerp(a[0], b[0], k / n), lerp(a[1], b[1], k / n)]; ctx.strut('steel', [q[0], y, q[1]], [q[0], y + 1.05, q[1]], 0.042); }
+        solids.push(obb((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.atan2(-(b[1] - a[1]), b[0] - a[0]), len / 2, 0.05, 0, 1.1));
+      }
     }
     taken.push({ x: C.x, z: C.z, hx, hz });
     for (const [a, b2, c2, d2] of [[-hx - 0.05, dc - 0.55, hz - wt - 0.02, hz + 0.05], [dc + 0.55, hx + 0.05, hz - wt - 0.02, hz + 0.05], [-hx - 0.05, hx + 0.05, -hz - 0.05, -hz + wt], [-hx - 0.05, -hx + wt, -hz, hz], [hx - wt, hx + 0.05, -hz, hz]]) W.box('flash', a, b2, -0.02, 0.3, c2, d2);
@@ -240,7 +251,8 @@ export function buildRoof(ctx: Ctx, inn: Ctx, m: Massing, p: Params, s: FacadeSp
     bw(x0, x1, z0, w0.z0); bw(x0, w0.x0, w0.z0, w0.z1); bw(w0.x1, x1, w0.z0, w0.z1); bw(x0, d - 0.52, w0.z1, z1); bw(d + 0.52, x1, w0.z1, z1); f.box(mt, d - 0.52, d + 0.52, 2.25, bh, w0.z1, z1);
     f.box('coping', x0 - 0.12, x1 + 0.12, bh, bh + 0.16, z0 - 0.12, z1 + 0.12); f.box('trim', d - 0.58, d - 0.52, 0, 2.31, w0.z1 - 0.02, z1 + 0.03); f.box('trim', d + 0.52, d + 0.58, 0, 2.31, w0.z1 - 0.02, z1 + 0.03); f.box('trim', d - 0.58, d + 0.58, 2.25, 2.31, w0.z1 - 0.02, z1 + 0.03);
     const lf = f.sub(d + 0.5, 0, z1 + 0.02, 1.35); lf.box('steel', 0, 0.98, 0.05, 2.23, -0.022, 0.022); f.box('trim', d - 0.17, d + 0.17, 2.5, 2.62, z1, z1 + 0.11); f.box('lampGlow', d - 0.14, d + 0.14, 2.486, 2.502, z1 + 0.01, z1 + 0.1);
-    taken.push({ x: bx, z: bz + (z0 + z1) / 2 + 0.6, hx: (x1 - x0) / 2, hz: (z1 - z0) / 2 + 0.7 });
+    // reserved, but not solid: the walls above already are, and the inside is the way out
+    taken.push({ x: bx, z: bz + (z0 + z1) / 2 + 0.6, hx: (x1 - x0) / 2, hz: (z1 - z0) / 2 + 0.7, open: true });
     tip = Math.max(tip, yR + bh);
   }
   const take = (x: number, z: number, a: number, b: number) => { taken.push({ x, z, hx: a, hz: b }); };
@@ -320,10 +332,11 @@ export function buildRoof(ctx: Ctx, inn: Ctx, m: Massing, p: Params, s: FacadeSp
       const q = spot(1.2, 1.2, (x, z) => -Math.hypot(x - C.x, z - C.z) + (z - C.z) * 0.4);
       if (q) spireAt = [q[0], y, q[1]];
     }
-    if (spireAt && !p.penthouse) taken.push({ x: spireAt[0], z: spireAt[2], hx: 1.7, hz: 1.7 });
-    if (spireAt && padR) taken.push({ x: spireAt[0], z: spireAt[2], hx: 1.4, hz: 1.4 });
+    if (spireAt && !p.penthouse) taken.push({ x: spireAt[0], z: spireAt[2], hx: 1.7, hz: 1.7, open: true });
+    if (spireAt && padR) taken.push({ x: spireAt[0], z: spireAt[2], hx: 1.4, hz: 1.4, open: true });
   }
-  if (spireAt) { tip = Math.max(tip, spire(ctx, spireAt, m, p, s, 0)); solids.push(obb(spireAt[0], spireAt[2], 0, 1.5, 1.5)); }
+  // next to the stair head the mast foot stays slim enough to leave the way out free
+  if (spireAt) { const most = up && !p.penthouse ? 1.25 : 1.9, half = spireFoot(m, p, 0, most); tip = Math.max(tip, spire(ctx, spireAt, m, p, s, 0, most)); solids.push(obb(spireAt[0], spireAt[2], 0, half, half)); }
   if (p.waterTank) {
     const q = spot(2.1, 2.1, (x, z) => -(x - C.x) * 0.8 - (z - C.z));
     if (q) { taken.push({ x: q[0], z: q[1], hx: 2.1, hz: 2.1 }); tip = Math.max(tip, waterTank(F0.sub(q[0], 0, q[1]))); }
@@ -383,14 +396,16 @@ export function buildRoof(ctx: Ctx, inn: Ctx, m: Massing, p: Params, s: FacadeSp
   // roof drains with leaf guards in the low points along the parapet
   const gut = offsetSame(ring, s.wIn - 0.42), ge = edgesOf(gut);
   for (let i = 0; i < gut.length; i += L.tier.smooth ? Math.max(1, Math.round(gut.length / 8)) : 1) { const u = ge[i].len * 0.5, x = gut[i][0] + ge[i].tx * u, z = gut[i][1] + ge[i].tz * u; if (L.tier.smooth || ge[i].len > 5) { F0.post('steel', x, z, -0.01, 0.015, 0.34); F0.post('plantDark', x, z, 0, 0.1, 0.2, 'dome'); } }
-  for (const t of taken) if (t.hx < 4 && !(p.penthouse && t.x === C.x && t.z === C.z)) solids.push(obb(t.x, t.z, 0, Math.max(0.1, t.hx - 0.05), Math.max(0.1, t.hz - 0.05), 0, 2));
+  for (const t of taken) if (!t.open && t.hx < 4 && !(p.penthouse && t.x === C.x && t.z === C.z)) solids.push(obb(t.x, t.z, 0, Math.max(0.1, t.hx - 0.05), Math.max(0.1, t.hz - 0.05), 0, 2));
   return info(tip);
 }
 
-function spire(ctx: Ctx, at: V3, m: Massing, p: Params, s: FacadeSpec, height: number): number {
-  const H = height || clamp(m.topY * 0.2, 14, 72) * p.crownH, f = new Frame(ctx, at[0], at[1], at[2]);
+const spireSize = (m: Massing, p: Params, height: number, most: number) => { const H = height || clamp(m.topY * 0.2, 14, 72) * p.crownH; return { H, w: clamp(H * 0.032, 0.7, most) }; };
+const spireFoot = (m: Massing, p: Params, height: number, most: number) => spireSize(m, p, height, most).w * 0.95 + 0.02;
+function spire(ctx: Ctx, at: V3, m: Massing, p: Params, s: FacadeSpec, height: number, most = 1.9): number {
+  const { H, w } = spireSize(m, p, height, most), f = new Frame(ctx, at[0], at[1], at[2]);
   const deco = s.style === 'artdeco' || s.style === 'postmodern';
-  const mat = 'spire', w = clamp(H * 0.032, 0.7, 1.9);
+  const mat = 'spire';
   f.box('concrete', -w * 0.95, w * 0.95, -0.01, 0.55, -w * 0.95, w * 0.95);
   let y = 0.55;
   if (deco) {
@@ -418,7 +433,6 @@ function spire(ctx: Ctx, at: V3, m: Massing, p: Params, s: FacadeSpec, height: n
   f.post('redLight', 0, 0, H, H + 0.34, 0.24, 'dome');
   const mid = y0 + (H - y0) * 0.5;
   for (const a of [0, Math.PI]) f.post('redLight', Math.cos(a) * w * 0.32, Math.sin(a) * w * 0.32, mid - 0.12, mid + 0.12, 0.2, 'dome');
-  void p;
   return at[1] + H;
 }
 

@@ -147,8 +147,11 @@ export function corePlan(s: CoreSys, c: Core, i: number, h: number): CorePlan {
 // ---- stairs ---------------------------------------------------------------------------------------
 export interface Seg { k: 'run' | 'turn' | 'flat'; x0: number; x1: number; z0: number; z1: number; y0: number; y1: number; n: number; dir: 1 | -1 }
 
-/** Flights and landings of one storey, heights relative to its floor. Always ends above the door landing. */
-export function stairSegs(q: Well, h: number, curved: boolean): Seg[] {
+/**
+ * Flights and landings of one storey, heights relative to its floor. Always ends above the door landing. `below` is the
+ * height of the storey underneath: a lobby stair arrives further out than the next one starts, so its landing reaches out.
+ */
+export function stairSegs(q: Well, h: number, curved: boolean, below?: number): Seg[] {
   const out: Seg[] = [], nf = 2 * Math.max(1, Math.ceil(h / 4.5)), fr = h / nf, L = q.x1 - q.x0;
   const lw = (q.z1 - q.z0 - 0.1) / 2, lane = (k: number): [number, number] => (k % 2 === 0 ? [q.z0, q.z0 + lw] : [q.z1 - lw, q.z1]);
   const wind = curved && L > 4;
@@ -167,13 +170,17 @@ export function stairSegs(q: Well, h: number, curved: boolean): Seg[] {
   }
   const first = out[0], last = out[out.length - 1];
   out.unshift({ k: 'flat', x0: q.x0, x1: Math.min(first.x0, last.x0), z0: q.z0, z1: q.z1, y0: 0, y1: 0, n: 0, dir: 1 });
+  if (below) { const a = out[0].x1, b = landingEdge(q, below, curved); if (b > a + 0.005) out.unshift({ k: 'flat', x0: a, x1: b, z0: q.z1 - lw, z1: q.z1, y0: 0, y1: 0, n: 0, dir: 1 }); }
   return out;
 }
+
+/** Where the storey landing of a stairwell ends: the flight coming up from below arrives exactly there. */
+export const landingEdge = (w: Well, h: number, curved: boolean) => Math.min(...stairSegs(w, h, curved).filter((g) => g.k === 'run').map((g) => g.x0));
 
 /** Walking height on one segment, or null when (x, z) is not on it. Smooth ramps keep the camera steady. */
 export function segHeight(s: Seg, x: number, z: number): number | null {
   if (x < s.x0 - 0.02 || x > s.x1 + 0.02) return null;
-  if (s.k === 'flat') return s.y0;
+  if (s.k === 'flat') return z < s.z0 - 0.06 || z > s.z1 + 0.06 ? null : s.y0;
   if (s.k === 'run') {
     if (z < s.z0 - 0.06 || z > s.z1 + 0.06) return null;
     const t = clamp((x - s.x0) / (s.x1 - s.x0), 0, 1), u = s.dir > 0 ? t : 1 - t;

@@ -154,13 +154,14 @@ vTint = aTint;
   vec4 w4=instanceMatrix*vec4(transformed,1.);
   vWP=(modelMatrix*w4).xyz;
   vWN=normalize(mat3(modelMatrix)*(mat3(instanceMatrix)*(normal/(sz*sz))));
+  vec3 lp=w4.xyz; // position in the moving frame of the part, equal to the world for everything static
   if(uv.x<-.5){
     vec3 an=abs(normal);
-    if(an.z>.5){ vFace=vec4((position.xy+.5)*sz.xy,sz.xy); vUvM=vec2(dot(vWP,T),abs(B.y)>.5?vWP.y:dot(vWP,B)); }
-    else if(an.x>.5){ vFace=vec4((position.zy+.5)*sz.zy,sz.zy); vUvM=vec2(dot(vWP,N),abs(B.y)>.5?vWP.y:dot(vWP,B)); }
-    else { vFace=vec4((position.xz+.5)*sz.xz,sz.xz); vUvM=vec2(dot(vWP,T),dot(vWP,N)); }
+    if(an.z>.5){ vFace=vec4((position.xy+.5)*sz.xy,sz.xy); vUvM=vec2(dot(lp,T),abs(B.y)>.5?lp.y:dot(lp,B)); }
+    else if(an.x>.5){ vFace=vec4((position.zy+.5)*sz.zy,sz.zy); vUvM=vec2(dot(lp,N),abs(B.y)>.5?lp.y:dot(lp,B)); }
+    else { vFace=vec4((position.xz+.5)*sz.xz,sz.xz); vUvM=vec2(dot(lp,T),dot(lp,N)); }
   } else if(abs(normal.y)>.9){
-    vUvM=vWP.xz; vFace=vec4(50.,50.,100.,100.);
+    vUvM=lp.xz; vFace=vec4(50.,50.,100.,100.);
   } else {
     vUvM=vec2(uv.x*PI*sz.x,uv.y*sz.y+instanceMatrix[3].y+aMeta.y*3.);
     vFace=vec4(50.,uv.y*sz.y,100.,sz.y);

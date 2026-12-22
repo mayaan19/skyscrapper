@@ -5,7 +5,7 @@ import type { Params } from '../state/params';
 import type { FloorPlan } from './planner';
 
 export const GI_N = 160;
-export interface LightGrid { data: Uint16Array; x0: number; z0: number; size: number }
+export interface LightGrid { data: Uint16Array; x0: number; z0: number; size: number; /** mean lamp light and sky share over the open floor */ art: number; day: number }
 
 /**
  * Bakes the light of one floor into a plan grid: lamps with line of sight through walls and doorways, sky light entering
@@ -81,8 +81,9 @@ export function bakeLight(plan: FloorPlan, p: Params, s: FacadeSpec): LightGrid 
     let oc = 0, c = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= N || jj >= N) continue; const k = di || dj ? 1 : 3; oc += occ[jj * N + ii] * k; c += k; }
     out[o * 12 + 8] = 1 - oc / c;
   }
+  let art = 0, day = 0, cells = 0; for (let o = 0; o < N * N; o++) if (ok[o]) { art += out[o * 12] * 0.3 + out[o * 12 + 1] * 0.59 + out[o * 12 + 2] * 0.11; day += out[o * 12 + 3]; cells++; }
   // grow values into walls so that filtering never pulls in black
   for (let pass = 0; pass < 2; pass++) { const add: number[] = []; for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const o = j * N + i; if (ok[o]) continue; let n = 0; const v = new Float32Array(12); for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= N || jj >= N || ok[jj * N + ii] !== 1) continue; n++; for (let k = 0; k < 12; k++) v[k] += out[(jj * N + ii) * 12 + k]; } if (n) { for (let k = 0; k < 12; k++) out[o * 12 + k] = v[k] / n; add.push(o); } } for (const o of add) ok[o] = 1; }
   for (let o = 0; o < N * N; o++) for (let l = 0; l < 3; l++) for (let k = 0; k < 4; k++) data[(l * N * N + o) * 4 + k] = H(out[o * 12 + l * 4 + k]);
-  return { data, x0, z0, size };
+  return { data, x0, z0, size, art: art / Math.max(1, cells), day: day / Math.max(1, cells) };
 }

@@ -120,6 +120,55 @@ export function Choice<K extends keyof Params>({ k, label, options }: { k: K; la
   );
 }
 
+const nativeSelect = 'w-full appearance-none rounded-md border border-line bg-black/25 px-2.5 py-1.5 pr-7 text-[13px] text-ink outline-none hover:border-white/25 focus:border-white/40 disabled:opacity-40';
+/** Drop-down for longer option lists. */
+export function Select<T extends string>({ label, value, options, onChange, disabled }: { label: string; value: T; options: { id: T; name: string }[]; onChange: (v: T) => void; disabled?: boolean }) {
+  const id = useId();
+  return (
+    <div className="grid grid-cols-[1fr_172px] items-center gap-3">
+      <label htmlFor={id} className={cn('truncate text-[13px] text-soft', disabled && 'opacity-45')}>{label}</label>
+      <div className="relative">
+        <select id={id} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as T)} className={nativeSelect}>
+          {options.map((o) => <option key={o.id} value={o.id} className="bg-panel">{o.name}</option>)}
+        </select>
+        <svg viewBox="0 0 12 12" className="pointer-events-none absolute right-2.5 top-1/2 size-2.5 -translate-y-1/2 text-dim" aria-hidden><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+      </div>
+    </div>
+  );
+}
+export function ParamSelect<K extends keyof Params>({ k, label, options, disabled }: { k: K; label: string; options: { id: Params[K] & string; name: string }[]; disabled?: boolean }) {
+  const v = useParam(k) as Params[K] & string;
+  return <Select label={label} value={v} options={options} disabled={disabled} onChange={(x) => set({ [k]: x } as Partial<Params>)} />;
+}
+
+/** Two-column list of named presets. */
+export function PresetGrid<T extends string>({ label, value, options, onPick }: { label: string; value: T; options: { id: T; name: string }[]; onPick: (id: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="grid grid-cols-2 gap-1.5">
+      {options.map((o) => (
+        <button
+          key={o.id} type="button" role="radio" aria-checked={o.id === value} onClick={() => onPick(o.id)}
+          className={cn('rounded-md px-2.5 py-2 text-left text-[12.5px] leading-tight transition-colors', o.id === value ? 'bg-ink font-medium text-black' : 'bg-white/[0.05] text-soft hover:bg-white/10 hover:text-ink')}
+        >{o.name}</button>
+      ))}
+    </div>
+  );
+}
+
+/** Slider without a parameter behind it, for view settings. */
+export function Range({ label, value, min, max, step, onChange, show, disabled }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; show: string; disabled?: boolean }) {
+  const id = useId();
+  return (
+    <div className={cn(disabled && 'pointer-events-none opacity-40')}>
+      <div className="mb-1 flex items-center justify-between text-[13px]"><label htmlFor={id} className="text-soft">{label}</label><span className="tabular-nums text-ink">{show}</span></div>
+      <input id={id} type="range" min={min} max={max} step={step} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} className="range" style={{ '--fill': `${((value - min) / (max - min)) * 100}%` } as React.CSSProperties} />
+    </div>
+  );
+}
+export function ViewToggle({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
+  return <div className="flex min-h-6 items-center justify-between gap-3 text-[13px] text-soft">{label}<Switch label={label} on={on} onChange={onChange} /></div>;
+}
+
 export function Color({ k, label, swatches }: { k: ColorKey; label: string; swatches: string[] }) {
   const v = useParam(k);
   return (

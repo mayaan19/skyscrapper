@@ -82,7 +82,14 @@ export class Planner {
   inside: (x: number, z: number) => number;
   /** clear depth between core and facade along the shortest side */
   depth: number;
+  /** deepest band of rooms along the facade that still leaves a corridor */
+  band: number;
   room = 0;
+  /** furniture group behind an obstacle and behind every placed object, so that groups can be taken out as a whole */
+  readonly owner = new Map<Obb, number>();
+  private groupOf: number[] = [];
+  private groups = 0;
+  private current = 0;
   private hash = new Map<number, { o: Obb; keep: boolean }[]>();
   private parts = new Set<string>();
 
@@ -99,7 +106,12 @@ export class Planner {
     const ceilH = lobby ? h : theme.ceil === 'cOpen' ? h : Math.max(2.4, Math.min(h - 0.42, L.h - head - 0.03));
     const core = corePlan(m.sys, L.core, i, h);
     let dep = 1e9; for (let k = 0; k < 24; k++) { const a = (k / 24) * 6.2832, dx = Math.sin(a), dz = Math.cos(a); let t = 0; while (t < 80 && this.inside(this.cx + dx * t, this.cz + dz * t) > 0) t += 0.5; const c = Math.min(core.hx / Math.max(1e-4, Math.abs(dx)), core.hz / Math.max(1e-4, Math.abs(dz))); dep = Math.min(dep, t - c); }
-    this.depth = dep;
+    this.depth = dep; this.band = dep - 3.1;
+    if (!lobby && ['L', 'U', 'T'].includes(p.shape)) {
+      // wings are wide enough for rooms even where the core stands close to the facade
+      const q = bounds(this.outline); let wing = 0; for (let x = q.x0; x < q.x1; x += 1.5) for (let z = q.z0; z < q.z1; z += 1.5) wing = Math.max(wing, this.inside(x, z));
+      this.band = Math.max(this.band, Math.min(6, wing - 2));
+    }
     this.plan = { i, type, y: L.y0, h, ceilH, outline: this.outline, outlineTop: this.outlineTop, rooms: [], walls: [], doors: [], places: [], lights: [], solids: [], core, theme, cx: this.cx, cz: this.cz, inside: this.inside, area: 0 };
     // structure first: everything else has to respect it
     const tower = m.tiers.find((t) => !t.podium)!;
@@ -141,8 +153,17 @@ export class Planner {
   // ---- placement ---------------------------------------------------------------------------------------------
   put(a: string, x: number, z: number, r: number, v = 0, y = 0, t = this.rng.next(), collide = true) {
     const d = ASSETS[a], [w, dd, h] = dims(a, v);
-    this.plan.places.push({ a, v, x, y, z, r, t, room: this.room });
-    if (!d.ghost && collide && y < 1.6) this.plan.solids.push(obb(x, z, r, w / 2, dd / 2, y, y + h));
+    const g = this.current || ++this.groups;
+    this.plan.places.push({ a, v, x, y, z, r, t, room: this.room }); this.groupOf.push(g);
+    if (!d.ghost && collide && y < 1.6) { const o = obb(x, z, r, w / 2, dd / 2, y, y + h); this.plan.solids.push(o); this.owner.set(o, g); }
+  }
+  /** Takes furniture groups out again, together with lamps that hung over their tables. */
+  remove(groups: Set<number>) {
+    const pl = this.plan, gone = pl.places.filter((q, i) => groups.has(this.groupOf[i]) && q.y < 1), over = (q: { x: number; z: number }) => gone.some((e) => Math.abs(e.x - q.x) < 0.05 && Math.abs(e.z - q.z) < 0.05);
+    const keep = pl.places.map((q, i) => !groups.has(this.groupOf[i]) && !((q.a === 'pendant' || q.a === 'ringLight') && over(q)));
+    pl.lights = pl.lights.filter((l) => l.y > pl.ceilH - 0.4 || !over(l));
+    pl.places = pl.places.filter((_, i) => keep[i]); this.groupOf = this.groupOf.filter((_, i) => keep[i]);
+    pl.solids = pl.solids.filter((o) => !groups.has(this.owner.get(o) ?? -1));
   }
   /** Tests a furniture group as one footprint, then places its members in local coordinates. */
   group(x: number, z: number, r: number, w: number, d: number, fn: (g: (a: string, lx: number, lz: number, lr?: number, v?: number, y?: number, t?: number) => void) => void, o: { wall?: number; core?: number; keep?: boolean; inCore?: boolean; pad?: number } = {}): boolean {
@@ -150,7 +171,9 @@ export class Planner {
     if (!this.free(b, o.wall, o.core, o.keep, o.inCore)) return false;
     this.reg(o.pad ? obb(x, z, r, w / 2 + o.pad, d / 2 + o.pad) : b, false);
     const c = b.c, s = b.s;
+    this.current = ++this.groups;
     fn((a, lx, lz, lr = 0, v = 0, y = 0, t) => this.put(a, x + lx * c + lz * s, z - lx * s + lz * c, r + lr, v, y, t));
+    this.current = 0;
     return true;
   }
   /** Single object with its own footprint. */
@@ -184,6 +207,13 @@ export class Planner {
   /** Offset line `d` metres inside the facade. */
   ring(d: number): Pt[] { return this.smooth ? offsetSame(this.outline, -d) : offsetClean(this.outline, -d); }
 
+  /** A room and the corridor in front of it have to stay clear of the core. */
+  private offCore(f: Fr, w: number, d: number): boolean {
+    const C = this.plan.core;
+    for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) { const t = (w * i) / 8, n = -1.5 + ((d + 1.5) * j) / 8; if (Math.abs(f.x + f.tx * t + f.nx * n - this.cx) < C.hx + 0.05 && Math.abs(f.z + f.tz * t + f.nz * n - this.cz) < C.hz + 0.05) return false; }
+    return true;
+  }
+
   /** Divides the perimeter band of depth `D` into rooms with partitions square to the facade. */
   bandCells(D: number, want: () => number, use: (edge: number, count: number) => boolean): Cell[] {
     const out: Cell[] = [], O = this.outline, T = this.outlineTop, no = O.length;
@@ -198,7 +228,7 @@ export class Planner {
       while (t0 < e.len / 2 && !(ok(t0, 0.12) && ok(t0, d - 0.1))) t0 += 0.08;
       while (t1 > e.len / 2 && !(ok(t1, 0.12) && ok(t1, d - 0.1))) t1 -= 0.08;
       if (corner) while (t0 > -D * 1.4 && ok(t0 - 0.1, 0.12) && ok(t0 - 0.1, d - 0.1) && ok(t0 - 0.1, d * 0.5)) t0 -= 0.1;
-      if (t1 - t0 < 1.7 || d < 2) return;
+      if (t1 - t0 < 1.7 || d < 2 || !this.offCore(f, e.len, d)) return;
       out.push({ ip, op, top, poly, f, w: e.len, t0: t0 + 0.02, t1: t1 - 0.02, d, corner, edge });
     };
     if (this.smooth) {
@@ -212,6 +242,9 @@ export class Planner {
         if (!use(idx++, 1)) continue;
         const ip: Pt[] = [], op: Pt[] = []; for (let i = i0; i <= i1; i += st) { const q = Math.min(i, i1) % n; ip.push(I[q]); op.push(O[q]); }
         if (i1 % st) { ip.push(I[i1 % n]); op.push(O[i1 % n]); }
+        // tight bends shrink the inner line: merge its short pieces so that a full door leaf fits
+        for (let q = 1; q < ip.length - 1;) { if (Math.hypot(ip[q][0] - ip[q - 1][0], ip[q][1] - ip[q - 1][1]) < 1.2) ip.splice(q, 1); else q++; }
+        if (ip.length > 2 && Math.hypot(ip[ip.length - 1][0] - ip[ip.length - 2][0], ip[ip.length - 1][1] - ip[ip.length - 2][1]) < 1.2) ip.splice(ip.length - 2, 1);
         mk(ip, op, [T[i0 % n], T[i1 % n]], false, idx);
       }
       return out;
