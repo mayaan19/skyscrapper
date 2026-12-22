@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import type { Params, PlazaId } from '../state/params';
+import type { Params } from '../state/params';
 import type { MaterialSource } from '../build/tower';
 import { K_COMMON, K_SCENE, SURF_FRAG, SURF_FRAG_PARS, SURF_LIT, SURF_VERT, SURF_VERT_PARS } from './glsl';
 import { shadowJitter } from './shadows';
+import { ATLAS, atlas, type AtlasId } from './atlas';
 import { graffitiAtlas, type TexId, type TextureLab } from './textures';
 
 type ColorRef = 'frame' | 'panel' | 'stone' | 'glass';
@@ -28,8 +29,18 @@ interface Cfg {
   /** scratches, dirt, rust, chips */
   wear?: [number, number, number, number];
   vari?: number;
-  interior?: 0 | 1 | 2 | 3;
-  emis?: 0 | 1 | 2;
+  /** 1 room, 2 lobby, 3 outdoor soffit, 4 lift cabin */
+  interior?: 0 | 1 | 2 | 3 | 4;
+  /** 1 ceiling luminaire, 2 outdoor lamp, 3 small self-lit part */
+  emis?: 0 | 1 | 2 | 3;
+  glow?: number;
+  /** share of the per-object tint, wood tone from the floor theme, grain running upwards */
+  tint?: number;
+  wood?: 1 | 2;
+  upright?: boolean;
+  atlas?: AtlasId;
+  atlasFixed?: boolean;
+  clear?: boolean;
   mis?: number;
   metalScratch?: number;
   side?: THREE.Side;
@@ -50,7 +61,8 @@ const CFG: Record<string, Cfg> = {
   flash: { color: '#a5a9ab', tex: 'brushed', nrm: 0.8, rough: 0.55, metal: 0.8, bevel: 0.004, wear: [0.8, 0.8, 0.8, 0], vari: 0.4, metalScratch: 1 },
   brace: { color: '#ccc', ref: 'frame', gain: 1.12, tex: 'paint', nrm: 0.8, rough: 0.44, metal: 0.22, wear: [1, 0.9, 1, 0], vari: 0.25, metalScratch: 1 },
   steel: { color: '#b4b8ba', tex: 'brushed', nrm: 0.6, rough: 0.36, metal: 0.95, bevel: 0.004, wear: [1, 0.6, 0.6, 0], vari: 0.2, metalScratch: 1 },
-  pole: { color: '#4a4e51', tex: 'paint', nrm: 0.6, rough: 0.5, metal: 0.5, bevel: 0.004, wear: [1, 0.6, 0.7, 0], metalScratch: 1 },
+  redPaint: { color: '#a8322a', tex: 'paint', rough: 0.55, metal: 0.4, wear: [0.4, 0.6, 1, 0] },
+  plasW2: { color: '#dcdcd6', tex: 'paint', rough: 0.55, wear: [0.3, 0.7, 0.2, 0] },
   mast: { color: '#c8cbcc', tex: 'paint', rough: 0.55, metal: 0.5, wear: [0.4, 0.6, 1, 0], metalScratch: 1 },
   spire: { color: '#c3c7c9', tex: 'brushed', nrm: 0.8, rough: 0.42, metal: 0.88, wear: [0.6, 0.6, 0.6, 0], metalScratch: 1 },
   canopy: { color: '#5c6266', tex: 'paint', nrm: 0.8, rough: 0.42, metal: 0.7, bevel: 0.007, wear: [1, 0.7, 0.6, 0], vari: 0.3, metalScratch: 1, joint: [1.6, 9, 0.006, 0], jointDark: 0.5 },
@@ -65,27 +77,31 @@ const CFG: Record<string, Cfg> = {
   luminaire: { color: '#e8e9e6', tex: 'paint', rough: 0.6, interior: 1, emis: 1, cast: false },
   blind: { color: '#cfcdc6', tex: 'paint', rough: 1, interior: 1, kind: 9, cast: false, blind: true, side: THREE.DoubleSide },
   // lobby
+  lobbyCeil: { color: '#e4e2dc', tex: 'plaster', nrm: 0.6, rough: 0.95, interior: 1, cast: false },
   lobbyFloor: { color: '#c9c3b8', tex: 'travertine', nrm: 0.5, rough: 0.42, interior: 2, joint: [1.2, 0.6, 0.004, 0.5], jointDark: 0.4, vari: 0.5 },
   coreLobby: { color: '#b7a893', tex: 'travertine', nrm: 0.7, rough: 0.62, interior: 2, bevel: 0.006, joint: [1.5, 0.75, 0.006, 0], jointDark: 0.5, vari: 0.6 },
   soffit: { color: '#d6d5d0', tex: 'paint', nrm: 0.8, rough: 0.66, metal: 0.1, interior: 3, joint: [1.8, 0.6, 0.014, 0], jointDark: 0.62, vari: 0.3 },
   colClad: { color: '#c6c5c0', tex: 'granite', nrm: 0.8, rough: 0.62, bevel: 0.006, joint: [1.2, 1.45, 0.008, 0], jointFit: true, jointDark: 0.6, wear: [1, 0.8, 0.4, 0.6], vari: 0.5 },
   skirt: { color: '#4a4b4c', tex: 'granite', nrm: 0.8, rough: 0.58, bevel: 0.006, wear: [1, 1, 0.3, 1], vari: 0.4 },
+  // entrance portals
+  entStone: { color: '#b9ab97', tex: 'travertine', nrm: 0.8, rough: 0.7, bevel: 0.008, joint: [1.4, 0.9, 0.006, 0], jointFit: true, jointDark: 0.45, wear: [0.5, 0.7, 0.2, 0.4], vari: 0.5 },
+  entShell: { color: '#e9e7e2', tex: 'plaster', nrm: 0.5, rough: 0.5, side: THREE.DoubleSide, wear: [0.2, 0.4, 0, 0] },
+  woodD: { color: '#7a5334', tex: 'veneer', nrm: 0.7, rough: 0.85, bevel: 0.004, wear: [0.3, 0.3, 0, 0], vari: 0.3 },
+  frBlack: { color: '#1d1f21', tex: 'paint', nrm: 0.5, rough: 0.5, metal: 0.55, bevel: 0.005, wear: [0.5, 0.5, 0.3, 0], vari: 0.15 },
+  frBronze: { color: '#6d4d2e', tex: 'brushed', nrm: 0.6, rough: 0.46, metal: 0.92, bevel: 0.005, wear: [0.5, 0.5, 0.2, 0], vari: 0.25 },
+  frWhite: { color: '#e6e4de', tex: 'paint', nrm: 0.5, rough: 0.46, metal: 0.05, bevel: 0.005, wear: [0.5, 0.6, 0.3, 0], vari: 0.15 },
+  runner: { color: '#6d1420', tex: 'carpet', nrm: 1, rough: 1 },
+  stripGlow: { color: '#f4efe4', tex: 'paint', rough: 0.6, emis: 2, cast: false },
+  crownGlow: { color: '#f0eadf', tex: 'paint', rough: 0.5, emis: 2, cast: false },
+  apron: { color: '#a8a49c', tex: 'paver', nrm: 1, rough: 1.05, joint: [1.6, 1.6, 0.008, 0], jointDark: 0.5, wear: [0.2, 0.7, 0, 0], vari: 0.4 },
+  timberDeck: { color: '#8b6a49', tex: 'wood', nrm: 1, rough: 1, joint: [2.4, 0.14, 0.006, 0.5], jointDark: 0.7, wear: [0.2, 0.7, 0, 0], vari: 0.6 },
   mat: { color: '#2b2c2d', tex: 'asphalt', nrm: 0.8, rough: 1, contrast: 0.4, wear: [0, 0.6, 0, 0] },
   // site
   plinth: { color: '#aaa59b', tex: 'granite', nrm: 1, rough: 1.05, bevel: 0.008, joint: [1.2, 0.6, 0.006, 0.5], jointDark: 0.5, wear: [0.8, 1, 0.3, 1], vari: 0.55 },
   ramp: { color: '#a5a199', tex: 'paver', nrm: 1, rough: 1, bevel: 0.008, wear: [0.7, 1, 0.3, 1] },
   nosing: { color: '#2e3032', tex: 'asphalt', rough: 1, contrast: 0.5, wear: [0.5, 0.5, 0, 0], cast: false },
-  plaza: { color: '#b4afa5', tex: 'granite', nrm: 1, rough: 1.12, joint: [0.9, 0.6, 0.006, 0.5], jointDark: 0.55, expansion: 9, wear: [0.4, 1, 0, 0], vari: 0.9 },
   terrace: { color: '#b2aea6', tex: 'paver', nrm: 1, rough: 1, joint: [0.6, 0.6, 0.008, 0], jointDark: 0.6, wear: [0.2, 0.8, 0, 0], vari: 0.6 },
-  sidewalk: { color: '#a9a59d', tex: 'paver', nrm: 1, rough: 1, joint: [1.5, 1.5, 0.01, 0], jointDark: 0.52, expansion: 6, wear: [0.5, 1, 0, 0], vari: 0.6 },
-  curb: { color: '#a3a09a', tex: 'granite', nrm: 1.2, rough: 1.15, bevel: 0.012, wear: [1, 1, 0.2, 1], vari: 0.5 },
-  gutter: { color: '#8b8983', tex: 'paver', nrm: 1, rough: 1, joint: [3, 9, 0.01, 0], jointDark: 0.5, wear: [0.3, 1.2, 0, 0], vari: 0.4 },
-  asphalt: { color: '#4b4c4d', tex: 'asphalt', nrm: 1.1, rough: 1.02, wear: [0.2, 0.7, 0, 0] },
-  paint: { color: '#d9d8d2', tex: 'asphalt', nrm: 0.8, rough: 0.86, contrast: 0.42, wear: [0.6, 0.8, 0, 0], cast: false },
-  tactile: { color: '#b7a67c', tex: 'paver', rough: 1, joint: [0.4, 0.4, 0.006, 0], jointDark: 0.5, wear: [0.4, 0.9, 0, 0], vari: 0.4, cast: false },
-  channel: { color: '#1b1c1d', tex: 'concrete', rough: 1 },
   plate: { color: '#6d7073', tex: 'concrete', rough: 0.9, bevel: 0.02 },
-  planter: { color: '#8d8a84', tex: 'granite', nrm: 1, rough: 0.95, bevel: 0.01, joint: [1.7, 0.6, 0.006, 0], jointFit: true, jointDark: 0.5, wear: [1, 1, 0.3, 1], vari: 0.4 },
   soil: { color: '#33271d', tex: 'gravel', nrm: 1.2, rough: 1.1, contrast: 0.8 },
   wood: { color: '#93704a', tex: 'wood', nrm: 1, rough: 0.95, bevel: 0.006, kind: 11, wear: [1, 0.7, 0, 0.6], vari: 0.4 },
   tankWood: { color: '#7d6248', tex: 'wood', nrm: 1.2, rough: 1.15, kind: 11, wear: [0.6, 1.3, 0.6, 0], vari: 0.7 },
@@ -106,12 +122,39 @@ const CFG: Record<string, Cfg> = {
   ground: { color: '#85878a', tex: 'concrete', nrm: 0.4, rough: 1.1, kind: 13, contrast: 0.5, cast: false },
 };
 
-const PLAZA: Record<PlazaId, Partial<Cfg>> = {
-  granite: { color: '#b0aba2', tex: 'granite', joint: [0.9, 0.6, 0.006, 0.5], rough: 1.12, vari: 0.9 },
-  concrete: { color: '#b1aea7', tex: 'paver', joint: [1.2, 1.2, 0.009, 0], rough: 1, vari: 0.7 },
-  travertine: { color: '#cabfa9', tex: 'travertine', joint: [1.2, 0.6, 0.005, 0.5], rough: 1.05, vari: 0.7 },
-  basalt: { color: '#66686a', tex: 'basalt', joint: [0.8, 0.4, 0.005, 0.5], rough: 1, vari: 1 },
-};
+/** Interior finishes and object materials. All of them live inside the building and use the baked light of their floor. */
+const I = (color: string, tex: TexId, rough: number, o: Partial<Cfg> = {}): Cfg => ({ color, tex, rough, interior: 1, nrm: 0.8, ...o });
+Object.assign(CFG, {
+  coreIn: I('#c9c6bf', 'plaster', 1), shaftGlow: I('#dfe8f0', 'paint', 0.6, { emis: 3, glow: 2.4, cast: false }), stairGlow: I('#f1f4f6', 'paint', 0.6, { emis: 3, glow: 5, cast: false }),
+  // walls
+  wPaint: I('#ffffff', 'plaster', 1, { kind: 22 }), wWood: I('#ffffff', 'veneer', 0.95, { wood: 2, upright: true, joint: [1.2, 2.72, 0.004, 0], jointDark: 0.7, vari: 0.5 }), wAcoustic: I('#ffffff', 'veneer', 1.05, { wood: 2, upright: true, kind: 24 }),
+  wStone: I('#d8d2c6', 'marble', 1, { joint: [1.25, 2.5, 0.003, 0], jointDark: 0.5, vari: 0.3 }), wStoneD: I('#3b3936', 'marble', 0.9, { joint: [1.25, 2.5, 0.003, 0], jointDark: 0.5, vari: 0.4, contrast: 0.8 }),
+  wConcrete: I('#b5b1a9', 'concrete', 1, { joint: [2.4, 1.2, 0.006, 0], jointDark: 0.35 }), wTile: I('#dfe1de', 'plaster', 0.3, { joint: [0.3, 0.6, 0.004, 0], jointDark: 0.35, vari: 0.35 }), wBlock: I('#c6c8c6', 'concrete', 0.95, { joint: [0.4, 0.2, 0.01, 0.5], jointDark: 0.28, vari: 0.2 }),
+  skirtI: I('#e3e0d8', 'paint', 0.7), skirtD: I('#3a3b3c', 'paint', 0.7),
+  // floors
+  fCarpet: I('#6e7175', 'carpet', 1, { nrm: 1, joint: [0.5, 0.5, 0.001, 0], jointDark: 0.12, vari: 0.75 }), fCarpetD: I('#3f4246', 'carpet', 1, { nrm: 1, joint: [1, 0.25, 0.001, 0.5], jointDark: 0.1, vari: 1 }), fOak: I('#c09a6c', 'veneer', 0.95, { joint: [1.8, 0.16, 0.0022, 0.37], jointDark: 0.62, vari: 1 }), fWalnut: I('#5d3f29', 'veneer', 0.85, { joint: [1.8, 0.16, 0.0022, 0.37], jointDark: 0.62, vari: 1 }),
+  fMarble: I('#d9d4ca', 'marble', 0.9, { joint: [1.2, 1.2, 0.003, 0], jointDark: 0.4, vari: 0.3 }), fMarbleD: I('#35332f', 'marble', 0.85, { joint: [1.2, 0.6, 0.003, 0.5], jointDark: 0.5, vari: 0.5 }), fTerrazzo: I('#c4bfb5', 'terrazzo', 0.95, { joint: [2.4, 2.4, 0.004, 0], jointDark: 0.35 }), fConcrete: I('#9c9992', 'screed', 0.7, { joint: [3.6, 3.6, 0.005, 0], jointDark: 0.4 }),
+  fEpoxy: I('#7d8589', 'plaster', 0.36, { nrm: 0.4 }), fRubber: I('#2e3032', 'terrazzo', 2.6, { joint: [1, 1, 0.002, 0], jointDark: 0.4, contrast: 0.7 }), fTile: I('#b9b6ae', 'limestone', 0.5, { joint: [0.6, 0.6, 0.004, 0], jointDark: 0.42, vari: 0.4 }),
+  // ceilings
+  cTiles: I('#dcdbd6', 'plaster', 1, { joint: [0.6, 0.6, 0.018, 0], jointDark: 0.16, vari: 0.12, cast: false }), cPlaster: I('#e2e0da', 'plaster', 1, { cast: false }), cSlats: I('#ffffff', 'veneer', 1, { wood: 2, kind: 24, cast: false }), ductI: I('#b7bcbf', 'brushed', 0.7, { metal: 0.85, joint: [1.2, 9, 0.01, 0], jointDark: 0.4 }),
+  // timber, stone, metal
+  woodA: I('#ffffff', 'veneer', 0.9, { wood: 1 }), woodB: I('#54392a', 'veneer', 0.78, {}), lamW: I('#e6e4de', 'paint', 0.52), lamG: I('#7b8082', 'paint', 0.6), lamGloss: I('#f0f0ed', 'paint', 0.2), lacquer: I('#0b0b0c', 'paint', 0.09), linen: I('#e4e0d6', 'fabric', 1), plasterI: I('#dedcd5', 'plaster', 1),
+  marbleW: I('#dedad2', 'marble', 0.75), marbleB: I('#2c2b2a', 'marble', 0.7, { contrast: 0.9 }), terrazzoI: I('#bdb8ae', 'terrazzo', 1.1), concreteI: I('#a5a29a', 'concrete', 1), ceramic: I('#ecebe6', 'plaster', 0.13, { nrm: 0.2 }), tileI: I('#d7dad7', 'plaster', 0.25, { joint: [0.1, 0.1, 0.003, 0], jointDark: 0.35 }),
+  steelI: I('#c2c5c6', 'brushed', 0.42, { metal: 1, nrm: 0.5 }), alu: I('#b9bcbe', 'brushed', 0.52, { metal: 0.95, nrm: 0.4 }), chrome: I('#d8dadb', 'paint', 0.1, { metal: 1, nrm: 0.2 }), brass: I('#b58b4c', 'brushed', 0.38, { metal: 1, nrm: 0.5 }), metalB: I('#26282a', 'paint', 0.62, { metal: 0.45 }), metalW: I('#dcdcd8', 'paint', 0.6, { metal: 0.1 }), metalG: I('#8b9194', 'paint', 0.6, { metal: 0.35 }), grateI: I('#8d9396', 'paint', 0.7, { metal: 0.6, kind: 26 }), nosingI: I('#2b2c2d', 'terrazzo', 2.4),
+  // textiles, plastics
+  fabric: I('#f2f2f2', 'fabric', 1, { nrm: 1, tint: 1 }), fabricB: I('#5a5d61', 'fabric', 1, { nrm: 1 }), felt: I('#f0f0f0', 'carpet', 1, { nrm: 0.4, tint: 1, contrast: 0.4 }), tint: I('#f4f4f4', 'fabric', 0.95, { nrm: 0.8, tint: 1 }), leather: I('#5f3d28', 'leather', 1, { nrm: 1 }), leatherB: I('#1f1e1e', 'leather', 0.95, { nrm: 1 }), mesh: I('#2a2c2f', 'fabric', 0.9, { nrm: 1.6 }), rugI: I('#e8e6e2', 'carpet', 1, { nrm: 1, tint: 0.9 }), carpetS: I('#54575b', 'carpet', 1, { nrm: 1 }), shade: I('#efe6d4', 'fabric', 1, { emis: 3, glow: 0.55 }),
+  plasB: I('#1d1e20', 'plaster', 0.5), plasW: I('#e2e1dc', 'plaster', 0.46), plasG: I('#8a9297', 'plaster', 0.5), rubber: I('#1a1b1c', 'plaster', 0.95), paper: I('#e9e6dc', 'plaster', 1), carton: I('#b08a5c', 'fabric', 1, { nrm: 0.3, contrast: 0.3 }), bookA: I('#8c2f2a', 'fabric', 0.8, { nrm: 0.3, contrast: 0.4 }), bookB: I('#3f5f4b', 'fabric', 0.8, { nrm: 0.3, contrast: 0.4 }), bookC: I('#2f5179', 'fabric', 0.8, { nrm: 0.3, contrast: 0.4 }), bookD: I('#c08a2e', 'fabric', 0.8, { nrm: 0.3, contrast: 0.4 }), food1: I('#9c5a2c', 'leather', 1), food2: I('#c9a24a', 'leather', 1),
+  bottleA: I('#2c4a2a', 'paint', 0.1), bottleB: I('#6b3a16', 'paint', 0.1), bottleC: I('#a8842c', 'paint', 0.12), bottleW: I('#9fc0cf', 'paint', 0.12), mirrorI: I('#f2f4f4', 'paint', 0.035, { metal: 1, nrm: 0.04 }),
+  // plants and plant room
+  leafI: I('#ffffff', 'paint', 0.5, { kind: 25, side: THREE.DoubleSide }), stem: I('#5d6b35', 'paint', 0.8), bark: I('#6a5642', 'wood', 1.4, { nrm: 2 }), soilI: I('#33271d', 'gravel', 1.1), fire: I('#ff9a3c', 'paint', 1, { emis: 3, glow: 9, side: THREE.DoubleSide, cast: false }), insul: I('#aeb4b6', 'brushed', 0.7, { metal: 0.8 }), plantI: I('#c3c7c6', 'paint', 0.62, { metal: 0.2 }), pipeR: I('#a63a2b', 'paint', 0.5), pipeB: I('#2f5f8d', 'paint', 0.5), pipeG: I('#3d7a55', 'paint', 0.5),
+  // light sources and images
+  lum: I('#f2f0ea', 'paint', 0.6, { emis: 1, cast: false }), glow: I('#ffd9a0', 'paint', 0.6, { emis: 3, glow: 4, cast: false }), glowW: I('#fff0dc', 'paint', 0.6, { emis: 3, glow: 3.2, cast: false }), glowB: I('#6fb4ff', 'paint', 0.6, { emis: 3, glow: 3, cast: false }), glowG: I('#58ff9a', 'paint', 0.6, { emis: 3, glow: 2.4, cast: false }), glowR: I('#ff3b28', 'paint', 0.6, { emis: 3, glow: 4, cast: false }), coveGlow: I('#ffe6c4', 'paint', 0.6, { emis: 3, glow: 2.6, cast: false }),
+  screen: I('#ffffff', 'paint', 0.2, { kind: 21, atlas: 'screen', glow: 0.75, cast: false }), art: I('#ffffff', 'paint', 0.6, { kind: 20, atlas: 'art', cast: false }), sign: I('#ffffff', 'paint', 0.5, { kind: 20, atlas: 'sign', atlasFixed: true, cast: false }), signG: I('#ffffff', 'paint', 0.5, { kind: 21, atlas: 'sign', atlasFixed: true, glow: 1.6, cast: false }), label: I('#ffffff', 'paint', 0.5, { kind: 20, atlas: 'label', cast: false }), scribble: I('#ffffff', 'paint', 0.4, { kind: 20, atlas: 'scribble', clear: true, cast: false }),
+  // distant stand-ins, coloured per box
+  farBox: I('#ffffff', 'paint', 0.8, { tint: 1, cast: false }), farLum: I('#f2f0ea', 'paint', 0.6, { emis: 1, cast: false }), farWall: I('#ffffff', 'plaster', 1, { kind: 22, cast: false }), farCeil: I('#dedcd6', 'plaster', 1, { joint: [0.6, 0.6, 0.018, 0], jointDark: 0.16, cast: false }),
+  // lift cabins
+  cabSteel: I('#b9bcbe', 'brushed', 0.42, { metal: 1, interior: 4, nrm: 0.6 }), cabWood: I('#6b4529', 'veneer', 0.7, { interior: 4 }), cabBronze: I('#8a6238', 'brushed', 0.4, { metal: 1, interior: 4 }), cabMirror: I('#eef0f0', 'paint', 0.04, { metal: 1, interior: 4, nrm: 0.03 }), cabWhite: I('#dfdeda', 'paint', 0.4, { interior: 4 }), cabFloor: I('#2f2d2b', 'marble', 0.8, { interior: 4, joint: [0.6, 0.6, 0.003, 0], jointDark: 0.4 }), cabRubber: I('#2a2c2e', 'terrazzo', 2.2, { interior: 4 }), cabLum: I('#ffffff', 'paint', 0.6, { interior: 4, emis: 1, cast: false }), cabBlack: I('#17181a', 'paint', 0.4, { interior: 4 }), cabChrome: I('#d8dadb', 'paint', 0.12, { metal: 1, interior: 4, nrm: 0.2 }), cabGlow: I('#ffb36b', 'paint', 0.5, { interior: 4, emis: 3, glow: 3, cast: false }), cabRed: I('#c22b20', 'paint', 0.4, { interior: 4, emis: 3, glow: 0.4 }), cabPad: I('#6f7a83', 'fabric', 1, { interior: 4, nrm: 1 }),
+} satisfies Record<string, Cfg>);
 
 const v4 = (a = 0, b = 0, c = 0, d = 0) => new THREE.Vector4(a, b, c, d);
 const lin = (hex: string) => new THREE.Color(hex);
@@ -138,26 +181,33 @@ export function makeShared(lab: TextureLab) {
     uPad: { value: v4(0, 0, 9, 0) },
     uSection: { value: 0 },
     uShadowJitter: shadowJitter,
+    tGI: { value: null as THREE.DataArrayTexture | null }, uGiF: { value: v4(-9, -9, -9, -9) }, uGiXf: { value: [v4(), v4(), v4(), v4()] },
+    uProbe: { value: null as THREE.Texture | null }, uProbeP: { value: v4() }, uProbeMin: { value: new THREE.Vector3(-1e4, -1e4, -1e4) }, uProbeMax: { value: new THREE.Vector3(1e4, 1e4, 1e4) },
+    uInt: { value: v4(0.5, 1, 3, 1) }, uCabin: { value: new THREE.Color(1, 0.86, 0.7) }, uWoodL: { value: new THREE.Color('#c8a578') }, uWoodD: { value: new THREE.Color('#4b3122') },
     // glass
     uSky: { value: null as THREE.Texture | null },
     uGlass: { value: new THREE.Color() },
     uGlassRefl: { value: new THREE.Color() },
     uGlassP: { value: v4(0.3, 0.6, 0, 0) },
     uPlate: { value: v4(58, 50, 0, 0) },
-    uPlazaCol: { value: new THREE.Color() },
-    uRoadCol: { value: new THREE.Color() },
+    uGroundCol: { value: new THREE.Color() },
     uRoom: { value: new THREE.Color() },
   };
 }
 
-function surface(name: string, c: Cfg, sh: Shared, lab: TextureLab): THREE.MeshStandardMaterial {
+export type Mode = 'box' | 'merged' | 'asset' | 'far';
+function surface(name: string, c: Cfg, sh: Shared, lab: TextureLab, mode: Mode): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({
-    color: lin(c.color), roughness: 1, metalness: c.metal ?? 0, side: c.side ?? THREE.FrontSide,
+    color: lin(c.color), roughness: 1, metalness: c.metal ?? 0, side: c.side ?? THREE.FrontSide, transparent: !!c.clear, depthWrite: !c.clear,
   });
+  (m as unknown as { defines: Record<string, unknown> }).defines = { ...(m as unknown as { defines: Record<string, unknown> }).defines, ...(mode === 'asset' ? { ASSET: 1, HAS_TINT: 1 } : {}), ...(mode === 'far' ? { FAR: 1, HAS_TINT: 1 } : {}) };
+  if (c.clear) { m.polygonOffset = true; m.polygonOffsetFactor = -1; m.polygonOffsetUnits = -1; }
   m.name = name;
   const set = lab.sets[c.tex];
   const own = {
-    tA: { value: set.a }, tB: { value: set.b },
+    tA: { value: c.atlas ? (atlas(c.atlas) as THREE.Texture) : set.a }, tB: { value: set.b },
+    uAtlas: { value: c.atlas ? v4(ATLAS[c.atlas].cols, ATLAS[c.atlas].rows, c.atlasFixed ? 2 : 1, 0) : v4() },
+    uMix: { value: v4(c.tint ?? 0, c.wood ?? 0, c.upright ? 1 : 0, 0) },
     uKind: { value: c.kind ?? 0 },
     uTexP: { value: v4(set.tile, c.nrm ?? 1, c.rough, c.contrast ?? 1) },
     uJoint: { value: v4(...(c.joint ?? [1, 1, 0, 0])) },
@@ -167,7 +217,7 @@ function surface(name: string, c: Cfg, sh: Shared, lab: TextureLab): THREE.MeshS
     uMis: { value: c.mis ?? 0 },
     uBlind: { value: c.blind ? 1 : 0 },
     uAlt: { value: new THREE.Color() },
-    uEmis: { value: new THREE.Color(0, 0, 0) },
+    uEmis: { value: new THREE.Color(1, 1, 1).multiplyScalar(c.glow ?? 0) },
   };
   m.userData.own = own;
   m.onBeforeCompile = (s) => {
@@ -190,7 +240,7 @@ function surface(name: string, c: Cfg, sh: Shared, lab: TextureLab): THREE.MeshS
         #include <opaque_fragment>
         if(uSection>.5&&!gl_FrontFacing) gl_FragColor=vec4(mix(vec3(.055,.06,.066),vec3(.30,.10,.04),step(.5,uSection-1.)),1.);`);
   };
-  m.customProgramCacheKey = () => 'surf-v1';
+  m.customProgramCacheKey = () => `surf-v2-${mode}`;
   return m;
 }
 
@@ -211,9 +261,9 @@ void main(){
   vec3 r=fract(aMeta.y*vec3(57.31,131.7,211.9))-.5;
   tr.z+=uImp.z*(r.x*.006+position.x*sz.x*r.y*.004)/sz.z;
   vec4 w4=modelMatrix*instanceMatrix*vec4(tr,1.);
-  vN=normalize(mat3(instanceMatrix)*(normal/(sz*sz)));
+  vN=normalize(mat3(modelMatrix)*(mat3(instanceMatrix)*(normal/(sz*sz))));
   vec3 an=abs(normal);
-  vT=an.x>.5?aZ/sz.z:aX/sz.x;
+  vT=mat3(modelMatrix)*(an.x>.5?aZ/sz.z:aX/sz.x);
   vFace=an.z>.5?vec4((position.xy+.5)*sz.xy,sz.xy):an.x>.5?vec4((position.zy+.5)*sz.zy,sz.zy):vec4((position.xz+.5)*sz.xz,sz.xz);
   vSide=an.z>.5?sign(normal.z):1.;
 #else
@@ -229,10 +279,11 @@ void main(){
 const GLASS_FRAG = /* glsl */ `
 varying vec4 vFace; varying vec4 vMeta; varying vec3 vWP; varying vec3 vN; varying vec3 vT; varying float vSide;
 uniform samplerCube uSky;
-uniform vec3 uGlass, uGlassRefl, uPlazaCol, uRoadCol, uRoom;
+uniform vec3 uGlass, uGlassRefl, uGroundCol, uRoom;
 uniform vec4 uGlassP;   // F0, transmittance, exterior tint strength, -
 uniform vec4 uPlate;    // half size, curb line, -, -
 uniform float uClear;   // lobby / door glass: less coating
+uniform float uDim;     // entrance glass tint
 #include <common>
 #include <clipping_planes_pars_fragment>
 ${K_COMMON}
@@ -240,12 +291,9 @@ ${K_SCENE}
 vec3 skyRef(vec3 R,vec3 P,float lod){
   vec3 c=textureLod(uSky,R,lod).rgb;
   if(R.y<-.004){
-    // rays that hit the base plate see plaza, sidewalk and road instead of the distant ground
-    vec2 q=P.xz+R.xz*(P.y/-R.y); vec2 a=abs(q);
-    float w=(1.-smoothstep(uPlate.x-.6,uPlate.x,max(a.x,a.y)));
-    vec3 g=mix(uPlazaCol,uRoadCol,smoothstep(uPlate.y-.1,uPlate.y+.1,q.y));
-    g*=.92+.16*texture2D(tNoise,q*.05).r;
-    c=mix(c,g,w);
+    // rays that reach the ground near the tower see the plain studio floor
+    vec2 q=P.xz+R.xz*(P.y/-R.y);
+    c=mix(c,uGroundCol*(.94+.12*texture2D(tNoise,q*.02).r),exp(-length(q)/420.));
   }
   float s=dot(R,uSunDir);
   return c+uSunCol*42.*smoothstep(.99994,.999985,s)+uSunCol*.35*pow(max(s,0.),900.);
@@ -322,14 +370,14 @@ void main(){
   gl_FragColor=vec4(col,1.);
 #else
   float dark=r5>=uWin.y&&fract(r*613.1)<uWin.x?1.:0.;
-  float tr=mix(uGlassP.y,.86,uClear);
+  float tr=mix(uGlassP.y,.86,uClear)*(1.-uDim*.8);
   vec3 tint=uGlass*(1.+(vec3(r4,r6,r3)-.5)*.28*uImp.w);
   vec3 col; float a;
   if(inner){
     // seen from the room: faint reflection of the lit interior, clear view out
     vec3 room=uRoom*(.55+.45*smoothstep(-.4,.5,R.y));
     float Fi=.06+.94*pow(1.-c,5.);
-    a=1.-mix(.86,.93,uClear)*(1.-Fi*.9);
+    a=1.-mix(.86,.93,uClear)*(1.-uDim*.75)*(1.-Fi*.9);
     col=room*Fi+tint*E*.006;
     a=mix(a,.96,dark); col=mix(col,vec3(.004),dark*.8);
   } else {
@@ -348,10 +396,11 @@ void main(){
 #endif
 }`;
 
-function glass(sh: Shared, opaque: boolean, clear: number): THREE.ShaderMaterial {
+const entTint = { value: 0.1 };
+function glass(sh: Shared, opaque: boolean, clear: number, tinted = false): THREE.ShaderMaterial {
   const m = new THREE.ShaderMaterial({
     vertexShader: GLASS_VERT, fragmentShader: GLASS_FRAG,
-    uniforms: { ...sh, uClear: { value: clear } } as unknown as Record<string, THREE.IUniform>,
+    uniforms: { ...sh, uClear: { value: clear }, uDim: tinted ? entTint : { value: 0 } } as unknown as Record<string, THREE.IUniform>,
     defines: opaque ? { OPAQUE_GLASS: 1 } : {},
     transparent: !opaque, depthWrite: true, clipping: true,
   });
@@ -360,6 +409,49 @@ function glass(sh: Shared, opaque: boolean, clear: number): THREE.ShaderMaterial
     m.blendSrc = THREE.OneFactor; m.blendDst = THREE.OneMinusSrcAlphaFactor;
     m.blendSrcAlpha = THREE.OneFactor; m.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
   }
+  return m;
+}
+
+/** Clear partitions, table tops and vitrines: Fresnel reflection of the room, faint green body, finger marks. */
+function roomGlass(sh: Shared, asset: boolean, body: number): THREE.ShaderMaterial {
+  const m = new THREE.ShaderMaterial({
+    vertexShader: /* glsl */ `
+attribute vec4 aMeta;
+varying vec3 vWP; varying vec3 vN; varying float vFi; varying float vR;
+#include <common>
+#include <clipping_planes_pars_vertex>
+void main(){
+  vFi=aMeta.x; vR=aMeta.y;
+#ifdef USE_INSTANCING
+  vec4 w4=modelMatrix*instanceMatrix*vec4(position,1.); vec3 a=instanceMatrix[0].xyz,b=instanceMatrix[1].xyz,c=instanceMatrix[2].xyz;
+  vN=normalize(mat3(modelMatrix)*(mat3(instanceMatrix)*(normal/vec3(dot(a,a),dot(b,b),dot(c,c)))));
+#else
+  vec4 w4=modelMatrix*vec4(position,1.); vN=normal;
+#endif
+  vWP=w4.xyz; vec4 mvPosition=viewMatrix*w4; gl_Position=projectionMatrix*mvPosition;
+  #include <clipping_planes_vertex>
+}`,
+    fragmentShader: /* glsl */ `
+varying vec3 vWP; varying vec3 vN; varying float vFi; varying float vR;
+uniform float uBody;
+#include <common>
+#include <clipping_planes_pars_fragment>
+${K_COMMON}
+${K_SCENE}
+void main(){
+  #include <clipping_planes_fragment>
+  vec3 V=normalize(cameraPosition-vWP), N=normalize(vN); if(dot(N,V)<0.) N=-N;
+  float c=clamp(dot(N,V),0.,1.), F=.045+.955*pow(1.-c,5.);
+  vec3 R=reflect(-V,N), E=vec3(.2); int s=kSlot(vFi);
+  if(s>=0) E=texture(tGI,vec3((vWP.xz-uGiXf[s].xy)*uGiXf[s].z,float(s)*3.)).rgb*uInt.x+.05*uSkyIrr;
+  vec3 refl=uProbeP.w>0.?kProbe(R,vWP,.03):E*.6;
+  float sm=smoothstep(.55,.85,texture2D(tNoise,vWP.xy*vec2(.7,.5)+vWP.zy*vec2(.7,.5)+vR).g)*.035;
+  vec3 col=refl*F+vec3(.35,.52,.46)*E*(.03+uBody*.4)+E*sm; float a=clamp(F*.75+.02+uBody+sm,0.,1.);
+  gl_FragColor=vec4(col,a);
+}`,
+    uniforms: { ...sh, uBody: { value: body } } as unknown as Record<string, THREE.IUniform>, transparent: true, depthWrite: false, clipping: true, side: asset ? THREE.FrontSide : THREE.DoubleSide,
+  });
+  m.blending = THREE.CustomBlending; m.blendSrc = THREE.OneFactor; m.blendDst = THREE.OneMinusSrcAlphaFactor; m.blendSrcAlpha = THREE.OneFactor; m.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
   return m;
 }
 
@@ -390,7 +482,6 @@ export class MaterialLibrary implements MaterialSource {
   private map = new Map<string, THREE.Material>();
   private planes: THREE.Plane[] | null = null;
   private stoneTex: TexId = 'limestone';
-  private plaza: PlazaId = 'granite';
   private emis: Record<string, THREE.Color> = {};
   private p: Params | null = null;
 
@@ -399,19 +490,22 @@ export class MaterialLibrary implements MaterialSource {
     this.shared = makeShared(lab);
   }
 
-  get(name: string, merged: boolean): THREE.Material {
-    const key = name + (merged ? '|m' : '');
+  get(name: string, kind: boolean | Mode): THREE.Material {
+    const mode: Mode = kind === true ? 'merged' : kind === false ? 'box' : kind, key = name + (mode === 'box' ? '' : '|' + mode[0]);
     const hit = this.map.get(key);
     if (hit) return hit;
     let m: THREE.Material;
     if (name === 'spandrel') m = glass(this.shared, true, 0);
     else if (name === 'glass') m = glass(this.shared, false, 0);
     else if (name === 'lobbyGlass' || name === 'curveGlass') m = glass(this.shared, false, 1);
+    else if (name === 'entGlass') m = glass(this.shared, false, 1, true);
+    else if (name === 'glassI') m = roomGlass(this.shared, mode === 'asset', 0);
+    else if (name === 'glassTop') m = roomGlass(this.shared, mode === 'asset', 0.16);
     else if (name === 'graffiti') m = graffitiMaterial(this.shared, graffitiAtlas(7));
     else {
       const c = CFG[name];
       if (!c) throw new Error(`Unknown material ${name}`);
-      m = surface(name, c, this.shared, this.lab);
+      m = surface(name, c, this.shared, this.lab, mode);
     }
     m.name = name;
     this.map.set(key, m);
@@ -421,17 +515,24 @@ export class MaterialLibrary implements MaterialSource {
   }
 
   castsShadow(name: string): boolean {
-    if (['glass', 'lobbyGlass', 'curveGlass', 'graffiti', 'ground'].includes(name)) return false;
+    if (['glass', 'lobbyGlass', 'curveGlass', 'entGlass', 'glassI', 'glassTop', 'graffiti', 'ground'].includes(name)) return false;
     return CFG[name]?.cast ?? true;
   }
   order(name: string): number {
-    return name === 'glass' ? 10 : name === 'curveGlass' ? 11 : name === 'lobbyGlass' ? 12 : name === 'graffiti' ? 5 : 0;
+    return name === 'glass' ? 10 : name === 'curveGlass' ? 11 : name === 'lobbyGlass' || name === 'entGlass' ? 12 : name === 'glassI' || name === 'glassTop' ? 8 : name === 'scribble' ? 6 : name === 'graffiti' ? 5 : 0;
   }
   config(name: string) { return CFG[name]; }
+  /** Average colour of a material, used by distant stand-ins. */
+  color(name: string, tint: [number, number, number], wood: number): [number, number, number] {
+    const c = CFG[name];
+    if (!c) return [0.5, 0.55, 0.55];
+    const q = c.wood ? this.shared.uWoodL.value.clone().lerp(this.shared.uWoodD.value, wood) : new THREE.Color(c.color), k = c.tint ?? 0;
+    return [q.r * (1 - k + k * tint[0]), q.g * (1 - k + k * tint[1]), q.b * (1 - k + k * tint[2])];
+  }
   textureSet(name: string) {
     const c = CFG[name];
     if (!c) return null;
-    const id = name === 'stone' ? this.stoneTex : name === 'plaza' ? PLAZA[this.plaza].tex! : c.tex;
+    const id = name === 'stone' ? this.stoneTex : c.tex;
     return { id, set: this.lab.sets[id] };
   }
 
@@ -447,11 +548,6 @@ export class MaterialLibrary implements MaterialSource {
     if (name === 'stone') { const t = this.lab.sets[this.stoneTex]; own.tA.value = t.a; own.tB.value = t.b; own.uTexP.value.x = t.tile; own.uTexP.value.z = this.stoneTex === 'granite' ? 0.95 : 0.92; }
     if (name === 'concrete') { const t = this.lab.sets[p.style === 'brutalist' ? 'boards' : 'concrete']; own.tA.value = t.a; own.tB.value = t.b; }
     if (name === 'colClad') m.color.set(p.style === 'international' ? p.panelColor : p.style === 'hightech' ? p.frameColor : '#c6c5c0');
-    if (name === 'plaza') {
-      const q = PLAZA[p.plaza], t = this.lab.sets[q.tex!];
-      m.color.set(q.color!); own.tA.value = t.a; own.tB.value = t.b;
-      own.uTexP.value.set(t.tile, 1, q.rough!, 1); own.uJoint.value.set(...(q.joint!)); own.uSurf.value.x = q.vari!;
-    }
     if (this.emis[name]) own.uEmis.value.copy(this.emis[name]);
   }
 
@@ -459,7 +555,6 @@ export class MaterialLibrary implements MaterialSource {
   apply(p: Params) {
     this.p = p;
     this.stoneTex = p.style === 'postmodern' ? 'granite' : 'limestone';
-    this.plaza = p.plaza;
     const s = this.shared, on = (k: keyof Params) => (p.off[k as string] ? 0 : (p[k] as number));
     const I = on('scratch');
     // upper floors stay subtle until the intensity is pushed past half
@@ -475,6 +570,7 @@ export class MaterialLibrary implements MaterialSource {
     s.uGlassRefl.value.setRGB(g.r / mx, g.g / mx, g.b / mx).lerp(new THREE.Color(1, 1, 1), 0.62);
     s.uGlassP.value.set(0.045 + 0.44 * Math.pow(p.glassReflect, 1.25), THREE.MathUtils.lerp(0.74, 0.4, p.glassReflect), 0, 0);
     s.uGlassT.value.setRGB(g.r / mx, g.g / mx, g.b / mx).lerp(new THREE.Color(1, 1, 1), 0.55).multiplyScalar(0.82);
+    entTint.value = p.entTint;
     for (const [key, m] of this.map) {
       const name = key.split('|')[0];
       if (name === 'graffiti') { m.userData.uTag.value = on('graffiti'); m.visible = on('graffiti') > 0.001; } else this.styleOne(name, m, p);
@@ -483,7 +579,7 @@ export class MaterialLibrary implements MaterialSource {
 
   setEmissive(name: string, c: THREE.Color) {
     this.emis[name] = c.clone();
-    for (const k of [name, name + '|m']) {
+    for (const k of [name, name + '|m', name + '|a', name + '|f']) {
       const m = this.map.get(k);
       if (m) m.userData.own.uEmis.value.copy(c);
     }

@@ -1,22 +1,29 @@
 import * as THREE from 'three';
 import type { Params } from '../state/params';
-import { computeMassing, type Massing } from '../core/massing';
-import type { Pt } from '../core/poly';
-import { Ctx, type GeoKind, type V3 } from './sink';
+import { computeMassing, PLINTH_H, SLAB_T, type Massing } from '../core/massing';
+import { lobbyLine, type LobbyLine } from '../core/lobby';
+import type { Mode } from '../render/materials';
+import { Ctx, type GeoKind } from './sink';
 import { deriveSpec, storey, type FacadeSpec } from './spec';
+import { buildCore, buildLanding, buildStair } from './core';
 import { buildExo, buildFacade } from './facade';
 import { buildStructure } from './structure';
-import { buildGround, buildSite, fasciaDepth } from './ground';
-import { buildGraffiti, buildProps } from './props';
-import { buildRoof, buildTerraces } from './roof';
+import { buildGraffiti, buildGround, type GroundInfo } from './ground';
+import { buildRoof, buildTerraces, type RoofInfo } from './roof';
 
-export interface MaterialSource { get(name: string, merged: boolean): THREE.Material; castsShadow(name: string): boolean; order(name: string): number }
+export interface MaterialSource { get(name: string, kind: boolean | Mode): THREE.Material; castsShadow(name: string): boolean; order(name: string): number }
+
+export interface Built { group: THREE.Group; tris: number; cut(i: number | null): void; dispose(): void }
 
 export interface Tower {
   group: THREE.Group;
+  /** stairs, shafts and landings: only drawn when the inside can be seen */
+  inner: THREE.Group;
   massing: Massing;
   spec: FacadeSpec;
-  lamps: V3[];
+  line: LobbyLine;
+  ground: GroundInfo;
+  roof: RoofInfo;
   tip: number;
   soffitY: number;
   sill: number;
@@ -29,9 +36,9 @@ export interface Tower {
 
 /** Shared unit geometries. uv = -1 marks box-like parts whose metric UVs are derived in the shader. */
 const units = new Map<GeoKind, THREE.BufferGeometry>();
-function unit(kind: GeoKind): THREE.BufferGeometry {
-  const hit = units.get(kind);
-  if (hit) return hit;
+export function unit(kind: GeoKind): THREE.BufferGeometry {
+  const have = units.get(kind);
+  if (have) return have;
   let g: THREE.BufferGeometry;
   const flagBox = (q: THREE.BufferGeometry) => {
     const uv = q.getAttribute('uv') as THREE.BufferAttribute;
@@ -48,10 +55,10 @@ function unit(kind: GeoKind): THREE.BufferGeometry {
       g.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
       break;
     }
-    case 'cyl': g = new THREE.CylinderGeometry(0.5, 0.5, 1, 24, 1); g.clearGroups(); break;
-    case 'tube': g = new THREE.CylinderGeometry(0.5, 0.5, 1, 10, 1); g.clearGroups(); break;
-    case 'cone': g = new THREE.CylinderGeometry(0.02, 0.5, 1, 24, 1); g.clearGroups(); break;
-    case 'dome': g = new THREE.SphereGeometry(0.5, 12, 8); break;
+    case 'cyl': g = new THREE.CylinderGeometry(0.5, 0.5, 1, 28, 1); g.clearGroups(); break;
+    case 'tube': g = new THREE.CylinderGeometry(0.5, 0.5, 1, 12, 1); g.clearGroups(); break;
+    case 'cone': g = new THREE.CylinderGeometry(0.02, 0.5, 1, 28, 1); g.clearGroups(); break;
+    case 'dome': g = new THREE.SphereGeometry(0.5, 18, 12); break;
     case 'leaf': {
       // folded leaf: two triangles per half with a crease along the midrib
       g = new THREE.BufferGeometry();
@@ -65,93 +72,115 @@ function unit(kind: GeoKind): THREE.BufferGeometry {
   units.set(kind, g);
   return g;
 }
+/** Buffers owned by the shared unit and asset geometries must survive when a floor or tower is thrown away. */
+export function release(g: THREE.BufferGeometry, shared: string[] = ['position', 'normal', 'uv']) {
+  for (const k of shared) g.deleteAttribute(k);
+  g.setIndex(null);
+  g.dispose();
+}
+export function sphereOf(m: Float32Array, a: number, b: number, pad = 0): THREE.Sphere {
+  const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+  for (let i = a; i < b; i++) {
+    const o = i * 16;
+    for (let k = 0; k < 3; k++) { const e = (Math.abs(m[o + k]) + Math.abs(m[o + 4 + k]) + Math.abs(m[o + 8 + k])) * (pad ? pad : 0.5), c = m[o + 12 + k]; if (c - e < lo[k]) lo[k] = c - e; if (c + e > hi[k]) hi[k] = c + e; }
+  }
+  const c = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+  return new THREE.Sphere(c, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
+}
 
-export function towerBasePolys(m: Massing): { tower: Pt[]; podium: Pt[] | null } {
-  return { tower: m.towerBase, podium: m.podiumBase };
+/** Turns collected instances and quads into meshes, split into storey bands so that frustum culling works on tall towers. */
+export function finalize(ctx: Ctx, mats: MaterialSource, maxF: number, chunk = 9): Built {
+  const group = new THREE.Group(), cuts: ((i: number | null) => void)[] = [], drop: (() => void)[] = [];
+  let tris = 0;
+  const setup = (mesh: THREE.Mesh, mat: string) => { mesh.name = mat; mesh.userData.mat = mat; mesh.matrixAutoUpdate = false; mesh.castShadow = mats.castsShadow(mat); mesh.receiveShadow = true; mesh.renderOrder = mats.order(mat); group.add(mesh); };
+  const bands = (n: number, small: number) => (n < small ? 1 : Math.ceil((maxF + 2) / chunk));
+  for (const b of ctx.batches.values()) {
+    if (!b.n) continue;
+    const r = b.finish(maxF), src = unit(b.geo), nc = bands(b.n, 260);
+    tris += (src.getIndex()!.count / 3) * r.n;
+    for (let c = 0; c < nc; c++) {
+      const g0 = nc === 1 ? 0 : c * chunk, g1 = nc === 1 ? maxF + 1 : Math.min(maxF + 1, g0 + chunk - 1), a = r.starts[g0], e = r.starts[g1 + 1];
+      if (e <= a) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setIndex(src.getIndex());
+      for (const k of ['position', 'normal', 'uv']) geo.setAttribute(k, src.getAttribute(k));
+      geo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(r.d.subarray(a * 4, e * 4), 4));
+      const mesh = new THREE.InstancedMesh(geo, mats.get(b.mat, false), 0);
+      mesh.instanceMatrix = new THREE.InstancedBufferAttribute(r.m.subarray(a * 16, e * 16), 16);
+      mesh.count = e - a;
+      mesh.boundingSphere = sphereOf(r.m, a, e);
+      setup(mesh, b.mat);
+      cuts.push((i) => { mesh.count = i === null ? e - a : Math.max(0, Math.min(e - a, r.starts[Math.min(maxF + 1, i + 2)] - a)); mesh.visible = mesh.count > 0; });
+      drop.push(() => { release(geo); mesh.dispose(); });
+    }
+  }
+  for (const s of ctx.sinks.values()) {
+    if (!s.t) continue;
+    const r = s.finish(maxF), nc = bands(s.t, 900);
+    tris += s.t;
+    const at: Record<string, THREE.BufferAttribute> = {
+      position: new THREE.BufferAttribute(s.pos.slice(0, s.v * 3), 3), normal: new THREE.BufferAttribute(s.nrm.slice(0, s.v * 3), 3), uv: new THREE.BufferAttribute(s.uv.slice(0, s.v * 2), 2),
+      aFace: new THREE.BufferAttribute(s.face.slice(0, s.v * 4), 4), aMeta: new THREE.BufferAttribute(s.meta.slice(0, s.v * 4), 4),
+    };
+    const geos: THREE.BufferGeometry[] = [];
+    for (let c = 0; c < nc; c++) {
+      const g0 = nc === 1 ? 0 : c * chunk, g1 = nc === 1 ? maxF + 1 : Math.min(maxF + 1, g0 + chunk - 1), a = r.starts[g0], e = r.starts[g1 + 1];
+      if (e <= a) continue;
+      const geo = new THREE.BufferGeometry(), idx = r.idx.subarray(a * 3, e * 3);
+      for (const k of Object.keys(at)) geo.setAttribute(k, at[k]);
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      const box = new THREE.Box3(), v = new THREE.Vector3(), P = s.pos;
+      for (let i = 0; i < idx.length; i++) box.expandByPoint(v.set(P[idx[i] * 3], P[idx[i] * 3 + 1], P[idx[i] * 3 + 2]));
+      geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+      const mesh = new THREE.Mesh(geo, mats.get(s.mat, true));
+      setup(mesh, s.mat);
+      cuts.push((i) => { const n = i === null ? e - a : Math.max(0, Math.min(e - a, r.starts[Math.min(maxF + 1, i + 2)] - a)); geo.setDrawRange(0, n * 3); mesh.visible = n > 0; });
+      geos.push(geo);
+    }
+    drop.push(() => geos.forEach((g) => g.dispose()));
+  }
+  return { group, tris, cut: (i) => cuts.forEach((f) => f(i)), dispose: () => { drop.forEach((f) => f()); group.clear(); group.removeFromParent(); } };
 }
 
 export function buildTower(p: Params, mats: MaterialSource): Tower {
   const t0 = performance.now();
   const spec = deriveSpec(p);
-  const m = computeMassing(p, spec.wIn);
-  const ctx = new Ctx(p.seed);
-  buildSite(ctx, m, p);
-  const g = buildGround(ctx, m, p, spec);
+  const m = computeMassing(p, spec.wIn), line = lobbyLine(m, p, spec), N = m.N;
+  const ctx = new Ctx(p.seed), inn = new Ctx(p.seed + 5);
+  const ground = buildGround(ctx, m, p, spec, line);
   buildStructure(ctx, m, p, spec);
-  buildFacade(ctx, m, p, spec, fasciaDepth(p, spec));
+  // structural core, lift landings and stairs run through every storey
+  const lm = { steel: 'steel', bronze: 'frBronze', black: 'frBlack', white: 'frWhite' }[p.liftMat];
+  for (const L of m.levels) {
+    const g = L.i === 0, y0 = g ? PLINTH_H : L.y0, y1 = g ? line.soffitY + 0.02 : L.y1 - SLAB_T;
+    ctx.floor = inn.floor = L.i; ctx.lit = inn.lit = L.i;
+    const q = buildCore(ctx, inn, m.sys, L.core, L.i, y0, y1, 'core', p);
+    for (const l of q.lifts) buildLanding(inn, m.sys, l, y0, y1 - y0, lm);
+    for (const w of q.wells) { if (L.i < w.top) buildStair(inn, m.sys, w, y0, L.y1 - y0, p, false); else landing(inn, m, w, y0); }
+  }
+  buildFacade(ctx, m, p, spec, m.levels[0].y1 - line.soffitY + 0.03);
   buildExo(ctx, m, p, spec);
   buildTerraces(ctx, m, p, spec);
-  const tip = buildRoof(ctx, m, p, spec);
-  const { lamps } = buildProps(ctx, m, p, g);
-  buildGraffiti(ctx, g.spots);
+  const roof = buildRoof(ctx, inn, m, p, spec);
+  buildGraffiti(ctx, ground.spots);
 
-  const group = new THREE.Group();
-  group.name = 'Skyscraper';
-  const cuts: ((i: number | null) => void)[] = [];
-  const maxF = m.N + 1;
-  let tris = 0;
-  for (const b of ctx.batches.values()) {
-    if (!b.n) continue;
-    const r = b.finish(maxF);
-    const src = unit(b.geo);
-    const geo = new THREE.BufferGeometry();
-    geo.setIndex(src.getIndex());
-    for (const k of ['position', 'normal', 'uv']) geo.setAttribute(k, src.getAttribute(k));
-    geo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(r.d, 4));
-    const mesh = new THREE.InstancedMesh(geo, mats.get(b.mat, false), 0);
-    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(r.m, 16);
-    mesh.count = r.n;
-    mesh.name = `${b.mat}_${b.geo}`;
-    mesh.userData.mat = b.mat;
-    mesh.frustumCulled = false;
-    mesh.matrixAutoUpdate = false;
-    mesh.castShadow = mats.castsShadow(b.mat);
-    mesh.receiveShadow = true;
-    mesh.renderOrder = mats.order(b.mat);
-    tris += (src.getIndex()!.count / 3) * r.n;
-    cuts.push((i) => { mesh.count = i === null ? r.n : r.starts[Math.min(maxF + 1, i + 2)]; mesh.visible = mesh.count > 0; });
-    group.add(mesh);
-  }
-  for (const s of ctx.sinks.values()) {
-    if (!s.t) continue;
-    const r = s.finish(maxF);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(s.pos.slice(0, s.v * 3), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(s.nrm.slice(0, s.v * 3), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(s.uv.slice(0, s.v * 2), 2));
-    geo.setAttribute('aFace', new THREE.BufferAttribute(s.face.slice(0, s.v * 4), 4));
-    geo.setAttribute('aMeta', new THREE.BufferAttribute(s.meta.slice(0, s.v * 4), 4));
-    geo.setIndex(new THREE.BufferAttribute(r.idx, 1));
-    const mesh = new THREE.Mesh(geo, mats.get(s.mat, true));
-    mesh.name = `${s.mat}_merged`;
-    mesh.userData.mat = s.mat;
-    mesh.frustumCulled = false;
-    mesh.matrixAutoUpdate = false;
-    mesh.castShadow = mats.castsShadow(s.mat);
-    mesh.receiveShadow = true;
-    mesh.renderOrder = mats.order(s.mat);
-    tris += s.t;
-    cuts.push((i) => {
-      const n = i === null ? s.t : r.starts[Math.min(maxF + 1, i + 2)];
-      geo.setDrawRange(0, n * 3);
-      mesh.visible = n > 0;
-    });
-    group.add(mesh);
-  }
-  const L = m.levels[Math.min(1, m.N - 1)];
+  const A = finalize(ctx, mats, N + 1), B = finalize(inn, mats, N + 1);
+  A.group.name = 'Skyscraper'; B.group.name = 'Core';
+  const L = m.levels[Math.min(1, N - 1)];
   return {
-    group, massing: m, spec, lamps, tip, soffitY: g.soffitY, sill: storey(spec, p, L.h).sill, tris,
+    group: A.group, inner: B.group, massing: m, spec, line, ground, roof, tip: roof.tip, soffitY: line.soffitY, sill: storey(spec, p, L.h).sill, tris: A.tris,
     buildMs: performance.now() - t0,
-    cut: (i) => cuts.forEach((f) => f(i)),
-    dispose: () => {
-      group.traverse((o) => {
-        const q = o as THREE.InstancedMesh;
-        if (!q.geometry) return;
-        // unit attributes are shared between rebuilds: drop references before disposing
-        q.geometry.dispose();
-        if (q.isInstancedMesh) q.dispose();
-      });
-      group.clear();
-    },
+    cut: (i) => { A.cut(i); B.cut(i); },
+    dispose: () => { A.dispose(); B.dispose(); },
   };
+}
+
+/** Topmost landing of a stairwell: slab edge plus a guard rail in front of the open flight. */
+function landing(ctx: Ctx, m: Massing, w: Massing['sys']['wells'][number], y0: number) {
+  const s = m.sys, x0 = s.x + w.x0, z = s.z, y = y0;
+  const put = (mat: string, a: number, b: number, c: number, d: number, e: number, f: number) => ctx.b(mat).push(ctx.floor, (a + b) / 2, (c + d) / 2, (e + f) / 2, b - a, 0, 0, 0, d - c, 0, 0, 0, f - e, ctx.lit, ctx.rng.next(), 0, 0);
+  put('concreteI', x0, x0 + 1.32, y - 0.2, y + 0.012, z + w.z0, z + w.z1);
+  const zm = (w.z0 + w.z1) / 2;
+  for (const h of [0.35, 0.65, 1.0]) put('steelI', x0 + 1.28, x0 + 1.31, y + h, y + h + 0.03, z + w.z0 + 0.02, z + zm);
+  for (const q of [w.z0 + 0.05, zm]) put('steelI', x0 + 1.275, x0 + 1.315, y, y + 1.03, z + q - 0.02, z + q + 0.02);
 }

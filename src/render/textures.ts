@@ -3,7 +3,7 @@ import * as THREE from 'three';
 /** Procedural, tileable PBR sets baked on the GPU: albedo + roughness, and normal + height + cavity. */
 export type TexId =
   | 'concrete' | 'boards' | 'granite' | 'limestone' | 'travertine' | 'paint' | 'asphalt' | 'gravel'
-  | 'paver' | 'basalt' | 'screed' | 'wood' | 'brushed';
+  | 'paver' | 'basalt' | 'screed' | 'wood' | 'brushed' | 'veneer' | 'carpet' | 'fabric' | 'leather' | 'marble' | 'terrazzo' | 'plaster';
 
 export interface TexSet { a: THREE.Texture; b: THREE.Texture; tile: number }
 
@@ -13,6 +13,8 @@ const DEFS: Record<TexId, { type: number; tile: number }> = {
   asphalt: { type: 6, tile: 1.1 }, gravel: { type: 7, tile: 1.3 }, paver: { type: 8, tile: 1.2 },
   basalt: { type: 9, tile: 1.2 }, screed: { type: 10, tile: 4.2 }, wood: { type: 11, tile: 1.6 },
   brushed: { type: 12, tile: 0.8 },
+  veneer: { type: 13, tile: 2.1 }, carpet: { type: 14, tile: 0.62 }, fabric: { type: 15, tile: 0.3 }, leather: { type: 16, tile: 0.55 },
+  marble: { type: 17, tile: 3.4 }, terrazzo: { type: 18, tile: 1.3 }, plaster: { type: 19, tile: 1.4 },
 };
 
 const NOISE = /* glsl */ `
@@ -119,6 +121,36 @@ void main(){
   } else if(uType==11){
     float g=fb(vec2(u.x,u.y+fb(u,vec2(2.,4.),3)*.05),vec2(3.,70.),4), f=fb(u,vec2(14.,300.),2);
     c=mix(vec3(.72,.66,.6),vec3(1.2,1.15,1.08),g)*(.9+.2*f); h=g*.0006+f*.0003; r=.62+.2*(g-.5);
+  } else if(uType==13){
+    // sliced veneer: cathedral figure, fine pores along the grain
+    float w=fb(u,vec2(2.,3.),4), fig=fb(vec2(u.x,u.y+w*.11),vec2(2.,17.),4), rg=.5+.5*sin((u.y*13.+w*5.+fig*2.)*6.2831853);
+    float po=vn(vec2(u.x*46.,u.y*620.),vec2(46.,620.)), f=fb(u,vec2(9.,210.),3);
+    c=mix(vec3(.8,.76,.72),vec3(1.16,1.13,1.08),fig*.6+rg*.22+f*.18); c*=1.-.2*smoothstep(.66,.95,po); h=fig*.0001+f*.00016-smoothstep(.7,.95,po)*.00022; r=.52+.16*(f-.5)+.1*(1.-fig);
+  } else if(uType==14){
+    // tufted loop pile
+    vec3 v=vo(u,104.); float lo=fb(u,vec2(5.),4), ln=.5+.5*sin(u.x*6.2831853*52.), id=v.z;
+    c=vec3(.72+.42*smoothstep(.55,.05,v.x))*(.86+.26*id)*(.9+.2*lo)*(.94+.08*ln); h=smoothstep(.6,.05,v.x)*.0022+ln*.0004; r=.97;
+  } else if(uType==15){
+    // plain weave with slubby yarns
+    vec2 q=u*vec2(72.); vec2 i=floor(q), f=fract(q)-.5; float ch=mod(i.x+i.y,2.);
+    float a=ch<.5?sqrt(max(0.,1.-4.*f.y*f.y)):sqrt(max(0.,1.-4.*f.x*f.x)), b=ch<.5?1.-1.4*f.x*f.x:1.-1.4*f.y*f.y;
+    float y=h1(vec2(ch<.5?i.y:i.x,ch*7.)), n=vn(u*300.,vec2(300.));
+    c=vec3(.6+.42*a*b)*(.88+.22*y)*(.93+.14*n); h=a*b*.0009; r=.94+.06*n;
+  } else if(uType==16){
+    vec3 v=vo(u,38.), w=vo(u+.3,84.); float lo=fb(u,vec2(5.),4); float e=smoothstep(.0,.16,v.y-v.x)*.7+smoothstep(.0,.2,w.y-w.x)*.3;
+    c=vec3(.86+.2*e)*(.9+.2*lo); h=e*.00042; r=.42+.2*(1.-e)+.16*(lo-.5);
+  } else if(uType==17){
+    // calacatta: soft clouds, broad and hairline veins
+    vec2 w=vec2(fb(u,vec2(3.),5),fb(u+.37,vec2(3.),5))-.5; float a=abs(fb(u+w*.32,vec2(2.,3.),6)-.5), b=abs(fb(u+.21+w*.5,vec2(5.,4.),6)-.5), cl=fb(u+w*.2,vec2(4.),5);
+    float m=smoothstep(.055,.0,a)*.75*smoothstep(.35,.6,cl)+smoothstep(.014,.0,a)*.5+smoothstep(.012,.0,b)*.42*smoothstep(.4,.7,cl);
+    c=vec3(1.08,1.075,1.06)-.14*(1.-cl); c=mix(c,vec3(.5,.5,.52),clamp(m,0.,1.)*.72); h=0.; r=.2+.08*m+.05*(cl-.5);
+  } else if(uType==18){
+    vec3 v=vo(u,21.), w=vo(u+.41,47.), z=vo(u+.17,96.); float cv=smoothstep(.06,.0,v.x-.13-.2*fract(v.z*9.)), cw=smoothstep(.05,.0,w.x-.1-.2*fract(w.z*7.)), cz=smoothstep(.05,.0,z.x-.22*z.z);
+    vec3 k1=v.z<.3?vec3(1.3,1.27,1.2):v.z<.55?vec3(.52,.5,.49):v.z<.8?vec3(1.02,.86,.7):vec3(.8,.84,.86), k2=w.z<.5?vec3(1.22,1.2,1.16):w.z<.8?vec3(.58,.57,.57):vec3(.95,.8,.66);
+    c=vec3(.98,.965,.94)*(.95+.1*fb(u,vec2(9.),3)); c=mix(c,vec3(.72),cz*.6); c=mix(c,k2,cw); c=mix(c,k1,cv); h=0.; r=.3-.06*cv;
+  } else if(uType==19){
+    float op=fb(u,vec2(130.),3), lo=fb(u,vec2(3.),4), ro=fb(vec2(u.x,u.y),vec2(60.,16.),3);
+    c=vec3(1.)+.025*(lo-.5)+.012*(ro-.5); h=op*.00012+lo*.0009; r=.9+.08*(op-.5);
   } else {
     float s=fb(u,vec2(3.,260.),3), l=fb(u,vec2(4.),3);
     c=vec3(.98)+.05*(s-.5)+.03*(l-.5); h=s*.00006+l*.0003; r=.8+.42*(s-.5)+.16*(l-.5);

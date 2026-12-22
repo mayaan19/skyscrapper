@@ -1,112 +1,34 @@
 import type { Params } from '../state/params';
 import { clamp } from '../core/rng';
-import { edgesOf, offsetClean, offsetSame, sdf, spliceRect, turnAt } from '../core/poly';
+import { edgesOf, offsetClean, offsetSame, sdf, spliceRect, turnAt, type Pt } from '../core/poly';
 import { PLINTH_H, PLINTH_OUT, type Massing } from '../core/massing';
+import type { LobbyLine } from '../core/lobby';
+import { obb, type Obb } from '../interior/planner';
 import { Frame, type Ctx } from './sink';
 import type { FacadeSpec } from './spec';
 import { cornerSection, EdgeFrame } from './facade';
-import { buildCore } from './structure';
-import { buildCanopy, buildDoors } from './entrance';
+import { buildEntrance, type EntDoor } from './entrance';
 
 export interface Spot { f: Frame; w: number; h: number; k: number }
+export const APRON_Y = -0.14;
 
 export interface GroundInfo {
-  soffitY: number;
-  /** blocked areas in world space for prop placement */
-  blocked: (x: number, z: number, r: number) => boolean;
   spots: Spot[];
-  downlights: number;
-}
-
-/** Depth of the band between lobby soffit and first floor. */
-export const fasciaDepth = (p: Params, s: FacadeSpec) => (s.masonry ? 1.15 : Math.max(0.95, p.spandrel * 0.7));
-
-/** Base plate, road, curb, sidewalk, drain channel and plaza. Every top surface owns its own strip, nothing overlaps. */
-export function buildSite(ctx: Ctx, m: Massing, p: Params) {
-  ctx.floor = -1; ctx.lit = -1;
-  const { half: H, curbZ, swZ0, swZ1, roadW } = m.site;
-  const w = new Frame(ctx, 0, 0, 0);
-  const E = m.entrance;
-  const B = 0.35;
-  w.box('plate', -H, H, -1.5, -0.3, -H, H);
-  // granite border, plaza and sidewalk slabs
-  for (const s of [-1, 1]) {
-    for (let z = -H; z < swZ1 - 0.01; z += 1.2) w.box('curb', s > 0 ? H - B : -H, s > 0 ? H : -H + B, -0.3, 0, z, Math.min(z + 1.2, swZ1));
-  }
-  for (let x = -H + B; x < H - B - 0.01; x += 1.2) w.box('curb', x, Math.min(x + 1.2, H - B), -0.3, 0, -H, -H + B);
-  const gap = 0.3;
-  w.box('plaza', -H + B, H - B, -0.28, 0, -H + B, swZ0 - gap);
-  w.box('sidewalk', -H + B, H - B, -0.28, 0, swZ0, swZ1);
-  // curb stones and gutter
-  for (let x = -H; x < H - 0.01; x += 1) w.box('curb', x, Math.min(x + 1, H), -0.32, 0.004, swZ1, curbZ);
-  const gut = 0.42;
-  w.box('gutter', -H, H, -0.3, -0.152, curbZ, curbZ + gut);
-  w.box('asphalt', -H, H, -0.3, -0.15, curbZ + gut, H);
-
-  if (p.drains) {
-    // open slot drain: dark channel, steel angles and real bars
-    w.box('channel', -H + B, H - B, -0.29, -0.2, swZ0 - gap, swZ0);
-    w.box('steel', -H + B, H - B, -0.07, 0.002, swZ0 - gap, swZ0 - gap + 0.022);
-    w.box('steel', -H + B, H - B, -0.07, 0.002, swZ0 - 0.022, swZ0);
-    w.box('steel', -H + B, H - B, -0.045, -0.012, swZ0 - gap / 2 - 0.006, swZ0 - gap / 2 + 0.006);
-    const L = 2 * (H - B), n = Math.round(L / 0.058);
-    for (let i = 0; i < n; i++) {
-      const x = -H + B + ((i + 0.5) * L) / n;
-      w.box('steel', x - 0.013, x + 0.013, -0.04, -0.003, swZ0 - gap + 0.022, swZ0 - 0.022);
-    }
-    // gully grates in the gutter
-    for (let x = -H + 13; x < H - 6; x += 24) {
-      const y = -0.152, z0 = curbZ + 0.03, z1 = curbZ + gut - 0.03;
-      w.box('channel', x, x + 0.62, y - 0.02, y + 0.003, z0, z1);
-      w.box('steel', x - 0.03, x, y - 0.02, y + 0.012, z0, z1);
-      w.box('steel', x + 0.62, x + 0.65, y - 0.02, y + 0.012, z0, z1);
-      w.box('steel', x - 0.03, x + 0.65, y - 0.02, y + 0.012, z0 - 0.02, z0);
-      w.box('steel', x - 0.03, x + 0.65, y - 0.02, y + 0.012, z1, z1 + 0.02);
-      for (let i = 0; i < 11; i++) w.box('steel', x + 0.02 + i * 0.055, x + 0.045 + i * 0.055, y - 0.015, y + 0.01, z0, z1);
-    }
-    // square plaza gullies
-    for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
-      const x = sx * (H - 9), z = sz > 0 ? swZ0 - 7.5 : -H + 9;
-      if (sdf(m.base, x, z) > -3) continue;
-      w.box('channel', x - 0.2, x + 0.2, -0.01, 0.003, z - 0.2, z + 0.2);
-      for (const s of [-1, 1]) {
-        w.box('steel', x - 0.24, x + 0.24, -0.02, 0.01, z + s * 0.22 - 0.02, z + s * 0.22 + 0.02);
-        w.box('steel', x + s * 0.22 - 0.02, x + s * 0.22 + 0.02, -0.02, 0.01, z - 0.2, z + 0.2);
-      }
-      for (let i = 0; i < 7; i++) w.box('steel', x - 0.18 + i * 0.055, x - 0.155 + i * 0.055, -0.01, 0.008, z - 0.2, z + 0.2);
-    }
-  } else {
-    for (let x = -H + B; x < H - B - 0.01; x += 1.2) w.box('curb', x, Math.min(x + 1.2, H - B), -0.28, 0, swZ0 - gap, swZ0);
-  }
-
-  // road markings, crossing in line with the entrance
-  const y = -0.15, front = E.nz > 0.7;
-  const cx = front ? clamp(E.x, -H + 6, H - 6) : H * 0.55;
-  const zm = curbZ + gut + (roadW - gut) * 0.52;
-  for (let x = -H + 1; x < H - 3; x += 6) if (Math.abs(x + 1.4 - cx) > 4.6) w.box('paint', x, x + 2.8, y, y + 0.005, zm - 0.06, zm + 0.06);
-  w.box('paint', -H, cx - 3.1, y, y + 0.005, H - 0.55, H - 0.43);
-  w.box('paint', cx + 3.1, H, y, y + 0.005, H - 0.55, H - 0.43);
-  for (let i = -3; i <= 2; i++) w.box('paint', cx + i + 0.25, cx + i + 0.75, y, y + 0.005, curbZ + gut + 0.5, H - 0.7);
-  // blister paving at the crossing
-  w.box('tactile', cx - 2.8, cx + 2.8, -0.01, 0.006, swZ1 - 0.95, swZ1 - 0.1);
-  for (let i = 0; i < 74; i++) for (let j = 0; j < 11; j++) w.post('tactile', cx - 2.76 + i * 0.0757, swZ1 - 0.9 + j * 0.075, -0.004, 0.014, 0.036, 'dome');
-  // manhole covers
-  for (const [x, z] of [[-H * 0.42, curbZ + 2.4], [H * 0.31, H - 2.2]]) {
-    w.post('steel', x, z, y - 0.02, y + 0.004, 0.78, 'cyl');
-    w.post('plantDark', x, z, y - 0.02, y + 0.008, 0.66, 'cyl');
-    for (let i = -3; i <= 3; i++) {
-      const hw = Math.sqrt(Math.max(0, 0.3 * 0.3 - (i * 0.085) ** 2));
-      w.box('steel', x - hw, x + hw, y, y + 0.012, z + i * 0.085 - 0.014, z + i * 0.085 + 0.014);
-    }
-  }
+  doors: EntDoor[];
+  /** exterior obstacles: columns, glass line, handrails */
+  solids: Obb[];
+  plinth: Pt[];
+  apron: Pt[];
+  /** walking height outside the building */
+  height: (x: number, z: number) => number;
 }
 
 /** Plinth, steps, ramp, lobby envelope and entrance. */
-export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): GroundInfo {
-  const E = m.entrance, L0 = m.levels[0], base = m.base, tier = m.tiers[0];
+export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec, line: LobbyLine): GroundInfo {
+  const E = m.entrance, base = m.base, tier = m.tiers[0];
   const spots: Spot[] = [];
-  const soffitY = L0.y1 - fasciaDepth(p, s) + 0.03;
-  const hs = soffitY - PLINTH_H;
+  const { soffitY, hs, G, tags, rg } = line;
+  const solids: Obb[] = [];
   ctx.floor = 0; ctx.lit = 0;
 
   // ---- plinth with landing ------------------------------------------------
@@ -114,19 +36,22 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): Gro
   const bump = spliceRect(ring0, E, E.lw / 2, E.ld);
   const plinth = bump ? bump.pts : ring0;
   const PR = (w: number) => offsetSame(plinth, w);
+  // ---- foundation slab: the only thing the tower stands on ----------------
+  const apron = offsetClean(plinth, 2.6);
+  ctx.floor = -1; ctx.lit = -1;
+  ctx.sweep('apron', (w) => offsetSame(apron, w), [[0.02, APRON_Y - 0.3], [0.02, -0.03], [-0.01, 0]]);
+  ctx.poly('apron', offsetSame(apron, -0.01), [offsetSame(plinth, -0.02)], 0, true);
+  ctx.floor = 0; ctx.lit = 0;
   ctx.sweep('plinth', PR, [[-0.035, -0.12], [-0.035, PLINTH_H - 0.075], [0, PLINTH_H - 0.075], [0, PLINTH_H]]);
 
-  // ---- lobby glass line, recessed again at the doors ----------------------
-  const rg = s.lobbyRecess, dr = s.masonry ? 1.45 : 1.7;
-  const g0 = offsetClean(base, -rg);
-  const notch = spliceRect(g0, E, E.ew / 2, -(rg + dr));
-  const G = notch ? notch.pts : g0;
-  const tags = notch ? notch.tags : g0.map(() => 0);
+  // ---- lobby floor and soffit ---------------------------------------------
   ctx.poly('plinth', plinth, [G], PLINTH_H, true);
   ctx.poly('lobbyFloor', G, [], PLINTH_H, true);
-  ctx.poly('soffit', offsetSame(base, s.wIn + 0.05), [], soffitY, false);
-
-  buildCore(ctx, L0.core, PLINTH_H, soffitY + 0.02, 'coreLobby');
+  const outerSoffit = offsetSame(base, s.wIn + 0.05);
+  if (G.every((q) => sdf(outerSoffit, q[0], q[1]) > 0.02)) ctx.poly('soffit', outerSoffit, [G], soffitY, false);
+  else { ctx.poly('soffit', outerSoffit, [], soffitY + 0.004, false); }
+  ctx.poly('lobbyCeil', G, [], soffitY, false);
+  if (line.dn > 0) { const Q = new Frame(ctx, E.x, PLINTH_H, E.z, E.tx, E.tz); Q.box('canopy', -E.ew / 2 - 0.2, E.ew / 2 + 0.2, hs - 0.03, hs + 0.2, -0.1, line.dn + 0.18); }
 
   // ---- columns or masonry piers, always standing on the plinth -------------
   const F = new EdgeFrame();
@@ -136,6 +61,7 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): Gro
   const pierW = clamp(2 * m.r0 + 0.5, 1.1, 1.9), pierIn = -(m.colInset + m.r0 + 0.12);
   const column = (x: number, z: number) => {
     const f = new Frame(ctx, x, PLINTH_H, z);
+    solids.push(obb(x, z, 0, dia / 2, dia / 2, 0, 3));
     const round = s.roundCols || tier.smooth || p.shape === 'triangle' || p.shape === 'hexagon';
     if (round) {
       f.post('colClad', 0, 0, 0, hs + 0.02, dia);
@@ -291,35 +217,33 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): Gro
   }
 
   const EF = new Frame(ctx, E.x, PLINTH_H, E.z, E.tx, E.tz);
-  if (notch) buildDoors(ctx, EF.sub(0, 0, -(rg + dr)), E.ew, hs, p, dr);
-  buildCanopy(ctx, EF, m, s, hs, rg);
+  const ent = buildEntrance(ctx, EF, m, p, s, line);
+  solids.push(...ent.solids);
+  // glass line as a barrier; the door bay is handled by the entrance itself
+  for (let i = 0; i < gN; i++) {
+    if (tags[i] === 2) continue;
+    const a = G[i], q = gE[i];
+    solids.push(obb(a[0] + (q.tx * q.len) / 2, a[1] + (q.tz * q.len) / 2, Math.atan2(-q.tz, q.tx), q.len / 2, 0.08, 0, 3));
+  }
 
   // ---- soffit downlights on the colonnade and at the doors ---------------------
-  let downlights = 0;
   const lamp = (x: number, z: number) => {
     const f = new Frame(ctx, x, soffitY, z);
     f.post('trim', 0, 0, -0.018, 0.02, 0.2);
     f.post('downlight', 0, 0, -0.024, 0.01, 0.15);
-    downlights++;
   };
-  const line = offsetSame(base, -(s.masonry ? 0.45 : rg * 0.5 + 0.12));
+  const row = offsetSame(base, -(s.masonry ? 0.45 : rg * 0.5 + 0.12));
   if (!s.masonry) {
-    const le = edgesOf(line);
-    for (let i = 0; i < line.length; i++) {
+    const le = edgesOf(row);
+    for (let i = 0; i < row.length; i++) {
       const k = tier.smooth ? (i % 2 === 0 ? 1 : 0) : Math.max(1, Math.round(le[i].len / 2.8));
       for (let j = 0; j < k; j++) {
         const u = ((j + 0.5) / k) * le[i].len;
-        lamp(line[i][0] + le[i].tx * u, line[i][1] + le[i].tz * u);
+        lamp(row[i][0] + le[i].tx * u, row[i][1] + le[i].tz * u);
       }
     }
   }
-  for (const t of [-0.3, 0, 0.3]) { const [x, , z] = EF.p(t * E.ew, 0, -(rg + dr * 0.45)); lamp(x, z); }
-  // lobby ceiling lights
-  for (let x = -60; x <= 60; x += 2.6) for (let z = -60; z <= 60; z += 2.6) {
-    const px = m.pivot[0] + x, pz = m.pivot[1] + z;
-    if (sdf(G, px, pz) < 1.1 || (Math.abs(px - L0.core.x) < L0.core.hx + 0.6 && Math.abs(pz - L0.core.z) < L0.core.hz + 0.6)) continue;
-    lamp(px, pz);
-  }
+  if (line.dn < -rg - 0.8 && p.entLight !== 'off') for (const t of [-0.3, 0, 0.3]) { const [x, , z] = EF.p(t * E.ew, 0, (line.dn - rg) / 2); lamp(x, z); }
 
   // ---- steps, cheek walls, handrails ---------------------------------------------
   ctx.floor = -1; ctx.lit = -1;
@@ -342,6 +266,8 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): Gro
     S.rod('steel', [t, y + 0.78, n0 - 0.16], [t, y + 0.78, n1 + 0.16], 0.044);
     S.rod('steel', [t, y + 0.42, n0], [t, y + 0.42, n1], 0.026);
   }
+  const bar = (f: Frame, t0: number, t1: number, n0: number, n1: number) => { const [x, z] = f.xz((t0 + t1) / 2, (n0 + n1) / 2); solids.push(obb(x, z, Math.atan2(f.nx, f.nz), Math.abs(t1 - t0) / 2, Math.abs(n1 - n0) / 2, 0, 1)); };
+  for (const [t0, t1] of [[ts0, ts0 + ck], [ts1 - ck, ts1]]) bar(S, t0, t1, E.ld - 0.02, E.ld + tread * 2 + 0.16);
   if (ts1 - ts0 > 6.4) {
     const c = (ts0 + ts1) / 2, a = E.ld - 0.3, b = E.ld + tread * 2 + 0.28;
     S.post('steel', c, a, PLINTH_H, PLINTH_H + 0.012, 0.12); S.post('steel', c, b, 0, 0.012, 0.12);
@@ -393,20 +319,37 @@ export function buildGround(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): Gro
       rf.rod('steel', [t, y + 0.62, c], [t, y + 0.93, c], 0.034);
     }
   }
-  rf.box('tactile', R.len + 0.35, R.len + 0.95, -0.01, 0.006, -w + 0.1, w - 0.1);
+  for (const sd of [1, -1]) bar(rf, 0, R.len, sd * w - 0.08, sd * w + 0.08);
   if (R.mode === 'side') spots.push({ f: rf.sub(R.len * 0.3, 0.16, w + 0.002, 0), w: 1.5, h: 0.3, k: 2 });
 
-  // ---- blocked zones for props --------------------------------------------------------
-  const blocked = (x: number, z: number, r: number) => {
-    if (sdf(plinth, x, z) > -(r + 0.9)) return true;
-    const dx = x - E.x, dz = z - E.z;
-    const t = dx * E.tx + dz * E.tz, nn = dx * E.nx + dz * E.nz;
-    if (nn > 0 && nn < E.ld + 3.2 && Math.abs(t) < hw + r + 0.4) return true;
-    if (nn > 0 && Math.abs(t) < Math.min(hw, 3.6) + r) return true;
-    const q = rf, qx = x - q.x, qz = z - q.z;
-    const rt = qx * q.tx + qz * q.tz, rn = qx * q.nx + qz * q.nz;
-    if (rt > -r - 0.3 && rt < R.len + 2.6 + r && Math.abs(rn) < w + r + 0.5) return true;
-    return false;
+  // ---- walking surface outside: plinth, steps, ramp, slab -------------------------------
+  const height = (x: number, z: number) => {
+    if (sdf(plinth, x, z) > 0) return PLINTH_H;
+    const dx = x - E.x, dz = z - E.z, t = dx * E.tx + dz * E.tz, n = dx * E.nx + dz * E.nz;
+    if (t > ts0 && t < ts1 && n >= E.ld - 0.1 && n < E.ld + tread * 2.6) return clamp(PLINTH_H * (1 - (n - E.ld) / (tread * 2.5)), 0, PLINTH_H);
+    const qx = x - rf.x, qz = z - rf.z, rt = qx * rf.tx + qz * rf.tz, rn = qx * rf.nx + qz * rf.nz;
+    if (rt > -0.1 && rt < R.len && Math.abs(rn) < w) return clamp(PLINTH_H * (1 - rt / R.len), 0, PLINTH_H);
+    return sdf(apron, x, z) > 0 ? 0 : APRON_Y;
   };
-  return { soffitY, blocked, spots, downlights };
+  return { spots, doors: ent.doors, solids, plinth, apron, height };
+}
+
+/** Spray tags as thin decals on low solid surfaces; the shader reveals them with the intensity slider. */
+export function buildGraffiti(ctx: Ctx, spots: Spot[]) {
+  ctx.floor = 0; ctx.lit = 0;
+  const r = ctx.rng;
+  const order = spots.map((s) => ({ s, k: r.next() + (s.k === 3 ? 0.35 : s.k === 2 ? 0 : 0.12) })).sort((a, b) => a.k - b.k);
+  const n = Math.min(order.length, 46);
+  for (let i = 0; i < n; i++) {
+    const { f, w, h } = order[i].s;
+    const tall = h > 0.9;
+    const W = Math.min(w * 0.94, tall ? r.range(1.1, 2.4) : r.range(0.9, 1.6)), Hh = Math.min(h, W * r.range(0.42, 0.62));
+    const ox = r.range(-0.5, 0.5) * Math.max(0, w - W), oy = tall ? r.range(-0.35, 0.25) : 0;
+    const [x, y, z] = f.p(ox, oy, 0.009);
+    const a = r.range(-0.07, 0.07), c = Math.cos(a), s = Math.sin(a);
+    ctx.b('graffiti', 'pane').push(
+      0, x, y, z, f.tx * W * c, W * s, f.tz * W * c, -f.tx * Hh * s, Hh * c, -f.tz * Hh * s, f.nx * 0.004, 0, f.nz * 0.004,
+      Math.floor(r.next() * 8), (i + 0.5) / n, 0, 0,
+    );
+  }
 }

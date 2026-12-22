@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULTS, type Params } from './params';
+import type { FloorType } from './options';
 
-export type CameraId = 'hero' | 'street' | 'plaza' | 'entrance' | 'aerial' | 'facade' | 'roof' | 'inside' | 'base';
+export type CameraId = 'hero' | 'street' | 'approach' | 'entrance' | 'aerial' | 'facade' | 'roof' | 'inside' | 'liftLobby' | 'stairs' | 'plan';
 export type Quality = 'performance' | 'balanced' | 'ultra';
 
 export interface View {
@@ -13,6 +14,32 @@ export interface View {
   cameraNonce: number;
   autoRotate: boolean;
   quality: Quality;
+  /** interior visibility while inspecting */
+  showCeilings: boolean;
+  showFurniture: boolean;
+  /** first-person exploration */
+  explore: boolean;
+  sens: number;
+  walk: number;
+  sprint: number;
+  fov: number;
+  invertY: boolean;
+  collide: boolean;
+  jump: boolean;
+  crouch: boolean;
+  bob: boolean;
+}
+
+/** Live state of the explorer, written by the game layer and read by the overlay. */
+export interface Explore {
+  locked: boolean;
+  level: number;
+  type: FloorType | 'stairs' | 'outside' | 'roof' | 'cabin';
+  prompt: string;
+  /** open lift keypad: served levels and the cabin position */
+  keypad: null | { lift: number; top: number; at: number };
+  lift: null | { id: number; at: number; to: number; moving: boolean };
+  room: string;
 }
 
 export interface Status {
@@ -26,19 +53,25 @@ export interface Status {
   draws: number;
   fps: number;
   buildMs: number;
-  plate: number;
   podiumFloors: number;
+  /** floor use per level and how many floors are furnished so far */
+  types: FloorType[];
+  furnished: number;
+  lifts: number;
+  stairs: number;
 }
 
 class Store {
   params: Params = { ...DEFAULTS };
   view: View = {
     floor: 18, hideAbove: false, section: false, sectionPos: 0, camera: 'hero', cameraNonce: 0, autoRotate: false,
-    quality: 'balanced',
+    quality: 'balanced', showCeilings: true, showFurniture: true, explore: false, sens: 1, walk: 1.7, sprint: 4.6, fov: 72, invertY: false, collide: true,
+    jump: true, crouch: true, bob: true,
   };
+  explore: Explore = { locked: false, level: 0, type: 'outside', prompt: '', keypad: null, lift: null, room: '' };
   status: Status = {
-    ready: false, busy: '', height: 0, tip: 0, floors: 0, gfa: 0, tris: 0, draws: 0, fps: 0, buildMs: 0, plate: 0,
-    podiumFloors: 0,
+    ready: false, busy: '', height: 0, tip: 0, floors: 0, gfa: 0, tris: 0, draws: 0, fps: 0, buildMs: 0,
+    podiumFloors: 0, types: [], furnished: 0, lifts: 0, stairs: 0,
   };
   private subs = new Set<() => void>();
 
@@ -62,6 +95,12 @@ class Store {
     this.status = { ...this.status, ...patch };
     this.emit();
   }
+  setExplore(patch: Partial<Explore>) {
+    const e = this.explore as unknown as Record<string, unknown>;
+    if (Object.entries(patch).every(([k, v]) => e[k] === v)) return;
+    this.explore = { ...this.explore, ...patch };
+    this.emit();
+  }
   goto(camera: CameraId, patch: Partial<View> = {}) {
     this.setView({ ...patch, camera, cameraNonce: this.view.cameraNonce + 1 });
   }
@@ -74,3 +113,4 @@ export const useParam = <K extends keyof Params>(key: K): Params[K] =>
 export const useParams = (): Params => useSyncExternalStore(store.subscribe, () => store.params);
 export const useView = (): View => useSyncExternalStore(store.subscribe, () => store.view);
 export const useStatus = (): Status => useSyncExternalStore(store.subscribe, () => store.status);
+export const useExplore = (): Explore => useSyncExternalStore(store.subscribe, () => store.explore);

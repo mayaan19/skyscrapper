@@ -71,6 +71,21 @@ float kLit(float fi,vec2 xz){
   float e=1.-uGlowP.y;
   return smoothstep(e-.03,e+.03,mix(.08,.93,v)*.999+.02);
 }
+/** Baked light of the floors around the visitor. Three layers per slot: artificial light + sky share, directions, occlusion. */
+uniform highp sampler2DArray tGI;
+uniform vec4 uGiF;
+uniform vec4 uGiXf[4];
+uniform samplerCube uProbe;
+uniform vec4 uProbeP;    // capture point, strength
+uniform vec3 uProbeMin, uProbeMax;
+uniform vec4 uInt;       // lamp strength, daylight gain, luminaire luminance, cabin light
+uniform vec3 uCabin;
+int kSlot(float fi){ vec4 q=abs(uGiF-fi); return q.x<.5?0:q.y<.5?1:q.z<.5?2:q.w<.5?3:-1; }
+vec3 kProbe(vec3 R,vec3 P,float rough){
+  vec3 a=(uProbeMax-P)/(R+1e-5), b=(uProbeMin-P)/(R+1e-5), m=max(a,b); float t=min(min(m.x,m.y),m.z);
+  vec3 q=P+R*max(t,0.)-uProbeP.xyz; bool inR=all(greaterThan(P,uProbeMin-.3))&&all(lessThan(P,uProbeMax+.3));
+  return textureLod(uProbe,inR?q:R,rough*5.5).rgb;
+}
 vec3 kLightTone(float fi){ return mix(vec3(1.,.8,.58),vec3(.9,.96,1.),smoothstep(.25,.8,kh(fi*2.71+uGlowP.z*.3))); }
 `;
 
@@ -79,6 +94,16 @@ export const SURF_VERT_PARS = /* glsl */ `
 attribute vec4 aMeta;
 #ifndef USE_INSTANCING
 attribute vec4 aFace;
+#endif
+#ifdef HAS_TINT
+attribute vec3 aTint;
+varying vec3 vTint;
+#endif
+#ifdef ASSET
+uniform vec4 uAtlas;
+#endif
+#ifdef FAR
+uniform vec4 uGiF;
 #endif
 uniform float uMis;
 uniform float uBlind;
@@ -94,7 +119,21 @@ varying vec3 vWN;
 export const SURF_VERT = /* glsl */ `
 vec3 transformed = vec3( position );
 vMeta = aMeta;
-#ifdef USE_INSTANCING
+#ifdef HAS_TINT
+vTint = aTint;
+#endif
+#ifdef FAR
+{ vec4 q=abs(uGiF-aMeta.x); if(min(min(q.x,q.y),min(q.z,q.w))<.5) transformed=vec3(0.); }
+#endif
+#ifdef ASSET
+{
+  vec4 w4=instanceMatrix*vec4(transformed,1.);
+  vWP=(modelMatrix*w4).xyz; vWN=normalize(mat3(modelMatrix)*(mat3(instanceMatrix)*normal)); vFace=vec4(50.,50.,100.,100.);
+  if(uAtlas.z>1.5) vUvM=uv;
+  else if(uAtlas.z>.5){ float c=floor(aMeta.y*uAtlas.x*uAtlas.y*.9999); vUvM=(uv+vec2(mod(c,uAtlas.x),floor(c/uAtlas.x)))/uAtlas.xy; }
+  else vUvM=uv+floor(aMeta.y*37.)*.173;
+}
+#elif defined( USE_INSTANCING )
 {
   vec3 aX=instanceMatrix[0].xyz, aY=instanceMatrix[1].xyz, aZ=instanceMatrix[2].xyz;
   vec3 sz=vec3(length(aX),length(aY),length(aZ));
@@ -135,6 +174,12 @@ vMeta = aMeta;
 `;
 
 export const SURF_FRAG_PARS = /* glsl */ `
+#ifdef HAS_TINT
+varying vec3 vTint;
+#endif
+uniform vec4 uMix;       // tint share, wood blend, vertical grain, -
+uniform vec3 uWoodL, uWoodD;
+const vec3 TONES[12]=vec3[12](vec3(.80,.785,.75),vec3(.74,.755,.76),vec3(.50,.465,.41),vec3(.085,.09,.098),vec3(.27,.33,.26),vec3(.055,.105,.165),vec3(.42,.17,.10),vec3(.60,.40,.13),vec3(.17,.085,.125),vec3(.07,.135,.10),vec3(.62,.54,.42),vec3(.03,.03,.033));
 varying vec4 vFace;
 varying vec4 vMeta;
 varying vec2 vUvM;
@@ -207,7 +252,12 @@ gAO=1.; gSpecAO=1.; gExtra=vec3(0.); gBack=0.;
   }
 
   // ---- base material ----------------------------------------------------------
-  vec2 tuv=uvm/uTexP.x;
+  vec2 tuv=(uMix.z>.5?uvm.yx:uvm)/uTexP.x;
+  if(uKind==22) diffuseColor.rgb=TONES[clamp(flag,0,11)];
+  if(uMix.y>0.) diffuseColor.rgb=mix(uWoodL,uWoodD,clamp(uMix.y>1.5?vMeta.z:vMeta.w,0.,1.));
+#ifdef HAS_TINT
+  diffuseColor.rgb*=mix(vec3(1.),vTint,uMix.x);
+#endif
   vec4 A=texture2D(tA,tuv), Bt=texture2D(tB,tuv);
   vec3 alb=mix(vec3(1.),A.rgb/.6,uTexP.w);
   vec3 nz=texture2D(tNoise,vUvM*.031+pid*.7).rgb;
@@ -334,6 +384,22 @@ gAO=1.; gSpecAO=1.; gExtra=vec3(0.); gBack=0.;
     roughnessFactor=.62;
   }
   if(uKind==11) diffuseColor.rgb*=.8+.4*kh(rnd*31.);   // timber boards
+  if(uKind==20||uKind==21){ // printed or displayed image
+    vec4 im=texture2D(tA,vUvM);
+    diffuseColor.rgb=uKind==21?vec3(.012):im.rgb*(im.a>.02?1./max(im.a,.2):1.); if(uKind==20) diffuseColor.a*=im.a;
+    if(uKind==21) gExtra+=im.rgb*im.rgb*uEmis; roughnessFactor=uKind==21?.16:.62; slope=vec2(0.);
+  }
+  if(uKind==24){            // timber slats with shadow gaps
+    float q=uMix.z>.5?vUvM.x:vUvM.y, a=abs(fract(q/.06)-.5)*2., g=smoothstep(.62,.7,a)*(1.-smoothstep(.02,.09,px)); float far1=smoothstep(.02,.09,px);
+    diffuseColor.rgb*=mix(1.,.06,g)*mix(1.,.72,far1); slope+=(uMix.z>.5?vec2(1.,0.):vec2(0.,1.))*sign(fract(q/.06)-.5)*smoothstep(.45,.62,a)*(1.-g)*.8*(1.-far1); gAO*=1.-.6*g;
+  }
+  if(uKind==25){            // interior leaf: midrib, veins, waxy highlight
+    float m=abs(vUvM.x-.5)*2., rib=smoothstep(.1,.02,m), ve=smoothstep(.75,1.,abs(sin((vUvM.y*9.-m*1.4)*3.14159)));
+    vec3 g=mix(vec3(.035,.082,.022),vec3(.095,.155,.04),kh(floor(vUvM.y*.2)+vMeta.y*19.)); diffuseColor.rgb=g*(.75+.5*vUvM.y)*(1.-.18*ve)+rib*vec3(.05,.07,.025); roughnessFactor=.42+.2*m; slope=vec2(sign(vUvM.x-.5)*.16*(1.-m),0.);
+  }
+  if(uKind==26){            // flat bar grating
+    vec2 q=abs(fract(vUvM/vec2(.1,.034))-.5); float hole=step(q.x,.455)*step(q.y,.36)*(1.-smoothstep(.01,.03,px)); diffuseColor.rgb*=1.-.93*hole; gAO*=1.-.7*hole;
+  }
   if(uKind==9){            // blind fabric with fine slats
     float s=kLine(abs(fract(vUvM.y/.05)-.5),.09,fw.y/.05);
     diffuseColor.rgb*=(.78+.3*kh(rnd*19.))*(1.-.32*s);
@@ -351,7 +417,34 @@ export const SURF_LIT = /* glsl */ `
   vec3 R=reflect(-V,wn);
   int im=int(uSurf.y+.5);
   float fi=vMeta.x;
-  if(im==1||im==2){
+  int slot=im==1||im==2?kSlot(fi):-1;
+  if(im==4){
+    // lift cabins and shafts carry their own light
+    float k=mix(.5,1.,smoothstep(-.6,.9,wn.y))*uInt.w;
+    reflectedLight.indirectDiffuse*=0.; reflectedLight.directDiffuse*=0.; reflectedLight.directSpecular*=0.;
+    gExtra+=diffuseColor.rgb*(1.-metalnessFactor*.8)*uCabin*k*gAO;
+    vec2 fab=DFGApprox(normal,geometryViewDir,material.roughness);
+    reflectedLight.indirectSpecular=(uProbeP.w>0.?kProbe(R,vWP,material.roughness):uCabin*.35)*(material.specularColor*fab.x+material.specularF90*fab.y)*gAO;
+    if(uSurf.z>.5&&uSurf.z<1.5) gExtra+=uCabin*uInt.z*.8;
+    if(uSurf.z>2.5) gExtra+=diffuseColor.rgb*uEmis;
+  } else if(slot>=0){
+    float s3=float(slot)*3.; vec2 gp=(vWP.xz+wn.xz*.26-uGiXf[slot].xy)*uGiXf[slot].z;
+    vec4 A=texture(tGI,vec3(gp,s3)), B=texture(tGI,vec3(gp,s3+1.)), C=texture(tGI,vec3(gp,s3+2.));
+    float u1=max(wn.y,0.), d1=max(-wn.y,0.), ht=clamp((vWP.y-uGiXf[slot].w)/2.6,0.,1.);
+    float oc=mix(1.,C.r,(.35+.65*u1)*smoothstep(.75,.0,vWP.y-uGiXf[slot].w));
+    vec3 art=A.rgb*(.52+.48*u1-.26*d1)*(1.+.62*dot(wn.xz,B.xy)*(1.-u1))+C.g*A.rgb*.0;
+    art*=mix(1.,mix(.78,1.16,ht),1.-u1-d1);
+    float day=A.a*(.6+.34*u1-.24*d1)*(1.+.8*dot(wn.xz,B.zw)*(1.-u1));
+    vec3 sun=uSunCol*max(dot(normalize(B.zw+1e-4),normalize(uSunDir.xz+1e-4)),0.)*(1.-uSunDir.y*uSunDir.y)*.5;
+    vec3 E=(uSkyIrr+sun)*uGlassT*day*uInt.y*.3183+art*uInt.x;
+    reflectedLight.indirectDiffuse=diffuseColor.rgb*(1.-metalnessFactor)*E*gAO*oc;
+    reflectedLight.directDiffuse*=uGlassT; reflectedLight.directSpecular*=uGlassT;
+    vec2 fab=DFGApprox(normal,geometryViewDir,material.roughness);
+    vec3 env=uProbeP.w>0.?kProbe(R,vWP,material.roughness)*uProbeP.w:E*1.4;
+    reflectedLight.indirectSpecular=env*(material.specularColor*fab.x+material.specularF90*fab.y)*mix(gAO*oc,1.,.4);
+    if(uSurf.z>.5&&uSurf.z<1.5) gExtra+=kLightTone(fi)*uInt.z*vMeta.z;
+    if(uSurf.z>2.5) gExtra+=diffuseColor.rgb*uEmis;
+  } else if(im==1||im==2){
     // room: daylight falls off from the glass line, reflections only where the ray leaves through a window
     float d=max(kInside(vWP.xz,fi)-(im==2?uLobby.x:.2),0.);
     float ch=im==2?uLobby.y-uLobby.z:3.4;
@@ -367,6 +460,7 @@ export const SURF_LIT = /* glsl */ `
     float lo=wn.y>.5?1.:(wn.y<-.5?.42:.74);
     gExtra+=diffuseColor.rgb*(1.-metalnessFactor)*lc*lit*lo*gAO*(im==2?1.:(.75+.25*smoothstep(0.,3.,d)));
     if(uSurf.z>.5&&uSurf.z<1.5) gExtra+=vec3(5.)*lc*lit;
+    if(uSurf.z>2.5) gExtra+=diffuseColor.rgb*uEmis*.5;
   } else if(im==3){
     // soffit: bright near the facade line, dim towards the lobby core
     float d=max(kInside(vWP.xz,0.),0.);

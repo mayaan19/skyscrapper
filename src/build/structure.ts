@@ -1,72 +1,9 @@
 import type { Params } from '../state/params';
 import { offsetSame, sdf, xform, type Pt } from '../core/poly';
-import { SLAB_T, type Core, type Level, type Massing } from '../core/massing';
-import { Frame, type Ctx } from './sink';
+import { SLAB_T, type Level, type Massing } from '../core/massing';
+import { slabVoids } from '../core/vertical';
+import type { Ctx } from './sink';
 import type { FacadeSpec } from './spec';
-
-export interface CorePlan { bank: boolean; lifts: number; pitch: number; bankD: number; x0: number }
-
-const TW = 0.35;
-
-export function corePlan(c: Core): CorePlan {
-  const bankD = 2.3;
-  const bank = c.hz - TW - bankD > 0.7;
-  const end = c.hx > 6.2 ? 2.7 : 0.6;
-  const usable = 2 * (c.hx - TW - end);
-  const lifts = Math.max(1, Math.min(6, Math.floor(usable / 2.5)));
-  return { bank, lifts, pitch: Math.min(2.9, usable / lifts), bankD, x0: 0 };
-}
-
-/** Lift shafts and risers are open voids through every slab. */
-export function coreVoids(c: Core): Pt[][] {
-  const q = corePlan(c);
-  if (!q.bank) return [];
-  const hw = (q.lifts * q.pitch) / 2;
-  const z1 = c.hz - TW, z0 = z1 - q.bankD;
-  const rect = (x0: number, x1: number, a: number, b: number): Pt[] => [
-    [c.x + x0, c.z + b], [c.x + x1, c.z + b], [c.x + x1, c.z + a], [c.x + x0, c.z + a],
-  ];
-  return [rect(-hw, hw, z0, z1), rect(-hw, hw, -z1, -z0)];
-}
-
-/** Concrete core with real wall thickness, shaft partitions, recessed lift doors and a service door. */
-export function buildCore(ctx: Ctx, c: Core, y0: number, y1: number, mat: string) {
-  const f = new Frame(ctx, c.x, y0, c.z, 1, 0);
-  const h = y1 - y0, q = corePlan(c);
-  const { hx, hz } = c;
-  const dw = 1.15, dh = Math.min(2.35, h - 0.4);
-  const hw = (q.lifts * q.pitch) / 2;
-  for (const s of [1, -1]) {
-    const w = (t0: number, t1: number, a: number, b: number, n0: number, n1: number, m = mat) =>
-      f.box(m, t0, t1, a, b, Math.min(s * n0, s * n1), Math.max(s * n0, s * n1));
-    let t = -hx;
-    for (let i = 0; i < q.lifts; i++) {
-      const cx = -hw + q.pitch * (i + 0.5);
-      w(t, cx - dw / 2, 0, h, hz - TW, hz);
-      w(cx - dw / 2, cx + dw / 2, dh, h, hz - TW, hz);
-      // leaves sit back in the reveal behind a steel architrave
-      w(cx - dw / 2, cx - 0.004, 0.01, dh, hz - 0.2, hz - 0.15, 'steel');
-      w(cx + 0.004, cx + dw / 2, 0.01, dh, hz - 0.2, hz - 0.15, 'steel');
-      w(cx - dw / 2 - 0.07, cx - dw / 2 + 0.03, 0, dh + 0.06, hz - 0.15, hz + 0.022, 'steel');
-      w(cx + dw / 2 - 0.03, cx + dw / 2 + 0.07, 0, dh + 0.06, hz - 0.15, hz + 0.022, 'steel');
-      w(cx - dw / 2 + 0.03, cx + dw / 2 - 0.03, dh - 0.03, dh + 0.06, hz - 0.15, hz + 0.022, 'steel');
-      t = cx + dw / 2;
-    }
-    w(t, hx, 0, h, hz - TW, hz);
-    // end walls with a flush fire door
-    f.box(mat, s > 0 ? hx - TW : -hx, s > 0 ? hx : -hx + TW, 0, h, -hz + TW, hz - TW);
-    f.box('steel', s > 0 ? hx - 0.02 : -hx - 0.025, s > 0 ? hx + 0.025 : -hx + 0.02, 0, 2.16, -0.55, 0.55);
-    f.box('trim', s > 0 ? hx + 0.02 : -hx - 0.035, s > 0 ? hx + 0.035 : -hx - 0.02, 0.012, 2.1, -0.49, 0.49);
-    if (q.bank) {
-      const z = hz - TW - q.bankD;
-      w(-hx + TW, hx - TW, 0, h, z - 0.2, z);
-      for (let i = 0; i <= q.lifts; i++) {
-        const x = -hw + q.pitch * i;
-        w(x - 0.1, x + 0.1, 0, h, z, hz - TW);
-      }
-    }
-  }
-}
 
 export function buildStructure(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec) {
   const inset = s.wIn + 0.012;
@@ -96,7 +33,7 @@ export function buildStructure(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec) {
 
   for (const L of m.levels) {
     const prev = m.levels[L.i - 1];
-    const voids = coreVoids(L.core);
+    const voids = slabVoids(m.sys, L.i);
     // ---- floor plate -------------------------------------------------------
     if (L.i > 0) {
       ctx.floor = L.i;
@@ -113,9 +50,6 @@ export function buildStructure(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec) {
     const yTop = L.y1 - SLAB_T;
     ctx.floor = L.i;
     ctx.lit = L.i;
-    // ---- core ---------------------------------------------------------------
-    buildCore(ctx, L.core, L.y0, yTop, 'core');
-
     // ---- columns, landing slab to slab, inclined with the facade -------------
     const { pts } = columnsOf(L);
     const b = xform(pts, L.sB, L.rB, m.pivot), t = xform(pts, L.sT, L.rT, m.pivot);
@@ -158,7 +92,7 @@ export function buildStructure(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec) {
     // ---- flush linear luminaires, skipped where a beam runs --------------------
     const rot = (L.rB + L.rT) / 2, sc = L.sT;
     const cs = Math.cos(rot), sn = Math.sin(rot);
-    for (const q of xform(lightGrid.get(L.tier.id)!, sc, rot, m.pivot)) {
+    if (!p.interiors) for (const q of xform(lightGrid.get(L.tier.id)!, sc, rot, m.pivot)) {
       if (Math.abs(q[0] - C.x) < C.hx + 0.9 && Math.abs(q[1] - C.z) < C.hz + 0.9) continue;
       let clear = true;
       for (const [a, e] of beams) {

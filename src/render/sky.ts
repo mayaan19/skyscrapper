@@ -161,7 +161,7 @@ export class Sky {
   private cam: THREE.CubeCamera;
   private pmrem: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
-  readonly city = { view: new THREE.Vector4(1, 1, 1, 1), env: new THREE.Vector4(1, 2.6, 0, 1) };
+  readonly city = { view: new THREE.Vector4(0, 1, 1, 0), env: new THREE.Vector4(0, 1, 0, 0) };
   private renderer: THREE.WebGLRenderer;
 
   constructor(renderer: THREE.WebGLRenderer, size: number) {

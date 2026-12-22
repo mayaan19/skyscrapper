@@ -115,34 +115,6 @@ function FacadeTab() {
   );
 }
 
-function GroundTab({ p }: { p: Params }) {
-  const st = useStatus();
-  return (
-    <>
-      <Group title="Base plate">
-        <Slider k="plateSize" label="Base plate size" min={70} max={200} step={1} unit="m" />
-        {st.plate > p.plateSize + 0.6 && <p className="text-[12px] leading-snug text-dim">Extended to {st.plate.toFixed(0)} m so the building, steps and road fit.</p>}
-        <Choice k="plaza" label="Plaza material" options={[{ id: 'granite', name: 'Granite' }, { id: 'concrete', name: 'Concrete' }, { id: 'travertine', name: 'Travertine' }, { id: 'basalt', name: 'Basalt' }]} />
-      </Group>
-      <Group title="Entrance and lobby">
-        <Slider k="groundHeight" label="Ground floor height" min={5} max={13} step={0.1} unit="m" />
-        <Choice k="entranceSide" label="Entrance side" options={[{ id: 'front', name: 'Front' }, { id: 'right', name: 'Right' }, { id: 'back', name: 'Back' }, { id: 'left', name: 'Left' }]} />
-        <Slider k="entrancePos" label="Entrance position" min={-1} max={1} step={0.02} />
-        <Slider k="canopySize" label="Canopy size" min={0.6} max={2} step={0.02} pct />
-        <Toggle k="revolving" label="Revolving door" />
-      </Group>
-      <Group title="Podium">
-        <Toggle k="podium" label="Podium" />
-        <Slider k="podiumHeight" label="Podium height" min={9} max={42} step={0.5} unit="m" disabled={!p.podium} />
-      </Group>
-      <Group title="Plaza props">
-        <Toggle k="bollards" label="Bollards" /><Toggle k="planters" label="Planters and trees" /><Toggle k="benches" label="Benches" />
-        <Toggle k="lamps" label="Lamp posts" /><Toggle k="drains" label="Drainage grates" />
-      </Group>
-    </>
-  );
-}
-
 function RoofTab({ p }: { p: Params }) {
   const s = p.crown === 'sloped', note = 'needs a flat top';
   return (
@@ -233,7 +205,6 @@ function LightTab({ p }: { p: Params }) {
       <Group title="Sky and air">
         <Slider k="clouds" label="Clouds" min={0} max={1} step={0.01} pct />
         <Slider k="fog" label="Fog" min={0} max={1} step={0.01} pct />
-        <Toggle k="skyline" label="Distant skyline in sky and reflections" />
       </Group>
       <Group title="Shadows">
         <Toggle k="shadows" label="Sun shadows" />
@@ -244,8 +215,9 @@ function LightTab({ p }: { p: Params }) {
 }
 
 export const CAMERAS: { id: CameraId; name: string }[] = [
-  { id: 'hero', name: 'Hero' }, { id: 'street', name: 'Street' }, { id: 'plaza', name: 'Plaza' }, { id: 'entrance', name: 'Entrance' }, { id: 'base', name: 'Base' },
-  { id: 'facade', name: 'Facade' }, { id: 'roof', name: 'Roof' }, { id: 'aerial', name: 'Aerial' }, { id: 'inside', name: 'Inside' },
+  { id: 'hero', name: 'Hero' }, { id: 'street', name: 'Street' }, { id: 'approach', name: 'Approach' }, { id: 'entrance', name: 'Entrance' },
+  { id: 'facade', name: 'Facade' }, { id: 'roof', name: 'Roof' }, { id: 'aerial', name: 'Aerial' }, { id: 'plan', name: 'Floor plan' }, { id: 'inside', name: 'Inside' },
+  { id: 'liftLobby', name: 'Lift lobby' }, { id: 'stairs', name: 'Stairs' },
 ];
 
 function CameraTab() {
@@ -331,7 +303,6 @@ export function Panel({ onExport }: { onExport: () => void }) {
           {tab === 'shape' && <ShapeTab p={p} />}
           {tab === 'style' && <StyleTab p={p} />}
           {tab === 'facade' && <FacadeTab />}
-          {tab === 'ground' && <GroundTab p={p} />}
           {tab === 'roof' && <RoofTab p={p} />}
           {tab === 'weather' && <WeatherTab />}
           {tab === 'imperfect' && <ImperfectTab />}

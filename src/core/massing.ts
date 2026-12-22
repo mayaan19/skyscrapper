@@ -2,6 +2,8 @@ import type { Params } from '../state/params';
 import { clamp, lerp, smooth } from './rng';
 import { area, bounds, edgesOf, offsetSame, sdf, xform, type Frame2, type Pt } from './poly';
 import { makeFootprint, makePodiumFootprint, type Footprint } from './footprints';
+import { CORE_MIN_X, CORE_MIN_Z, coreSystem, type CoreSys } from './vertical';
+import { roofHasDeck } from '../state/options';
 
 export const PLINTH_H = 0.45;
 export const PLINTH_OUT = 0.36;
@@ -55,15 +57,8 @@ export interface Entrance extends Frame2 {
   ramp: Ramp;
 }
 
-export interface Site {
-  plate: number;
-  half: number;
-  roadW: number;
-  curbZ: number;
-  /** sidewalk from swZ0 to swZ1, plaza behind it */
-  swZ0: number;
-  swZ1: number;
-}
+/** Extent of the building with its base, used for shadow fitting and camera framing. */
+export interface Site { half: number }
 
 export interface Massing {
   N: number;
@@ -82,6 +77,9 @@ export interface Massing {
   r0: number;
   colInset: number;
   inradius: number;
+  sys: CoreSys;
+  /** stair A continues to the roof deck */
+  roofAccess: boolean;
 }
 
 function layoutColumns(f: Footprint, cIn: number): { cols: Pt[]; bays: (Bay | null)[] } {
@@ -144,7 +142,7 @@ function fitCore(polys: Pt[][], c: Pt, prev: Core | null): Core {
   const margin = clamp(inr * 0.42, 2.6, 9.5);
   const hx = Math.min(rx * 0.5, 11.5), hz = Math.min(rz * 0.47, 10);
   let k = 1;
-  for (; k > 0.28; k -= 0.04) {
+  for (; k > 0.3; k -= 0.04) {
     const a = hx * k, b = hz * k;
     let ok = true;
     for (const q of polys) {
@@ -155,7 +153,7 @@ function fitCore(polys: Pt[][], c: Pt, prev: Core | null): Core {
     }
     if (ok) break;
   }
-  const out = { x: c[0], z: c[1], hx: Math.max(1.9, hx * k), hz: Math.max(1.9, hz * k) };
+  const out = { x: c[0], z: c[1], hx: Math.max(CORE_MIN_X, hx * k), hz: Math.max(CORE_MIN_Z, hz * k) };
   if (prev) { out.hx = Math.min(out.hx, prev.hx); out.hz = Math.min(out.hz, prev.hz); }
   return out;
 }
@@ -204,10 +202,10 @@ function placeEntrance(p: Params, tier: Tier, r0: number, clearDepth: number): E
   for (const k of [1, 0.85, 0.72, 0.6, 0.48]) {
     const scored = cands
       .map((c) => {
-        const ew = clamp(c.bayW - 2 * r0 - 0.9, 3.4, 7);
-        const cw = clamp((ew + 2) * p.canopySize * k, 3.4, 18);
-        const cd = clamp(4.4 * p.canopySize, 2.4, Math.max(2.4, Math.min(9.5, clearDepth)));
-        const lw = Math.max(cw + 0.8, ew + 0.8), ld = cd + 0.7;
+        const ew = clamp(Math.min(c.bayW - 2 * r0 - 0.9, p.entW - 1.2), 3.4, 7.2);
+        const cw = clamp(p.canopyW * k, 3.4, 20);
+        const cd = p.canopy === 'none' ? clamp(p.canopyD, 2, 4) : clamp(p.canopyD, 2, clearDepth);
+        const lw = Math.max(cw + 0.8, ew + 0.8, p.entW * k + 1), ld = cd + 0.7;
         if (c.len !== Infinity && (c.u - lw / 2 < 0.35 || c.u + lw / 2 > c.len - 0.35)) return null;
         for (const t of [-lw / 2 - 0.35, -lw / 4, 0, lw / 4, lw / 2 + 0.35]) {
           for (const nn of [1.4, ld * 0.55, ld + 1.4]) if (hits(c.f, t, nn)) return null;
@@ -246,7 +244,7 @@ export function computeMassing(p: Params, wIn: number): Massing {
   const nPodium = p.podium ? clamp(Math.round((p.podiumHeight - p.groundHeight) / p.floorHeight), 1, Math.max(1, N - 4)) : -1;
   const towerStart = nPodium + 1;
   const every = Math.max(1, Math.round(p.setbackEvery));
-  const maxInset = Math.max(0, inr - 6.8);
+  const maxInset = Math.max(0, inr - 7.2);
   const per = clamp(Math.round(N * 0.05), 2, 4);
   const crownFloors = p.crown === 'stepped' && N > 12 ? per * 3 : 0;
 
@@ -255,7 +253,7 @@ export function computeMassing(p: Params, wIn: number): Massing {
     let ins = 0;
     if (p.setback > 0.05) ins = Math.min(Math.floor(j / every), Math.floor(maxInset / p.setback)) * p.setback;
     if (crownFloors && i >= N - crownFloors) {
-      const step = Math.min(2.6, Math.max(0, inr - ins - 5.6) / 3.4);
+      const step = Math.min(2.6, Math.max(0, inr - ins - 7) / 3.4);
       if (step > 0.8) ins += (Math.floor((i - (N - crownFloors)) / per) + 1) * step;
     }
     return ins;
@@ -264,7 +262,7 @@ export function computeMassing(p: Params, wIn: number): Massing {
   const ys: number[] = [PLINTH_H];
   for (let i = 0; i < N; i++) ys.push(ys[i] + (i === 0 ? p.groundHeight : p.floorHeight));
   const yA = ys[Math.max(1, towerStart)], yB = ys[N];
-  const sMin = Math.min(1, 5.4 / Math.max(5.4, inr - insetAt(N - 1)));
+  const sMin = Math.min(1, 7.2 / Math.max(7.2, inr - insetAt(N - 1)));
   const scaleAt = (y: number) => {
     const t = clamp((y - yA) / Math.max(1, yB - yA), 0, 1);
     const c = smooth((t - 0.76) / 0.24);
@@ -327,24 +325,18 @@ export function computeMassing(p: Params, wIn: number): Massing {
   }
   for (const l of levels) if (!l.core) l.core = levels[towerStart].core;
 
+  const roofAccess = p.roofAccess && roofHasDeck(p.roof, p.crown);
+  const sys = coreSystem(p, levels.map((l) => l.core), towerStart, roofAccess);
+
   // --- site ---------------------------------------------------------------
   const base = levels[0].bot;
   const b = bounds(base);
-  const swW = 4;
-  const need = (roadW: number, canopy: number) => Math.max(
-    b.z1 + canopy + 0.7 + 6.5 + swW + 0.6 + roadW, Math.abs(b.z0) + 8, Math.abs(b.x0) + 9, b.x1 + 9,
-  ) * 2;
-  const road0 = clamp(p.plateSize * 0.07, 6.5, 9);
-  const plate = Math.max(p.plateSize, need(road0, Math.min(9.5, 4.4 * p.canopySize)));
-  const half = plate / 2;
-  const curbZ = half - road0;
-  const swZ1 = curbZ - 0.3, swZ0 = swZ1 - swW;
-  const site: Site = { plate, half, roadW: road0, curbZ, swZ0, swZ1 };
-  const entrance = placeEntrance(p, tiers[0], r0, p.entranceSide === 'front' ? swZ0 - b.z1 - 5 : half - 12);
+  const entrance = placeEntrance(p, tiers[0], r0, 9.5);
+  const site: Site = { half: Math.max(b.x1, -b.x0, b.z1, -b.z0) + entrance.ld + 7 };
 
   return {
     N, levels, tiers, pivot, base, towerBase: tiers[p.podium ? 1 : 0].pts, podiumBase, nPodium,
     roof: levels[N - 1].top, topY: ys[N], entrance, site,
-    gfa: levels.reduce((s, l) => s + area(l.bot), 0), r0, colInset, inradius: inr,
+    gfa: levels.reduce((s, l) => s + area(l.bot), 0), r0, colInset, inradius: inr, sys, roofAccess,
   };
 }

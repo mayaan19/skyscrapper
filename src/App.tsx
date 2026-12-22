@@ -8,7 +8,7 @@ import { Panel } from './ui/Panel';
 function optionsFromUrl(): EngineOptions & { ui: boolean } {
   const q = new URLSearchParams(window.location.search);
   const num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
-  return { manual: q.has('manual'), textureSize: num('tex'), skySize: num('sky'), shadow: num('shadow'), dpr: num('dpr'), msaa: num('msaa'), ui: q.get('ui') !== '0' };
+  return { manual: q.has('manual'), textureSize: num('tex'), skySize: num('sky'), shadow: num('shadow'), dpr: num('dpr'), msaa: num('msaa'), probe: num('probe'), ui: q.get('ui') !== '0' };
 }
 
 export default function App() {

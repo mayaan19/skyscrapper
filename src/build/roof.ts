@@ -5,6 +5,10 @@ import { SLAB_T, type Level, type Massing } from '../core/massing';
 import { Frame, type Ctx, type V3 } from './sink';
 import type { FacadeSpec } from './spec';
 import { bayCount, buildParapet, cornerSection, cornerSizes, EdgeFrame } from './facade';
+import { buildCrown } from './crowns';
+import { obb, type Obb } from '../interior/planner';
+
+export interface RoofInfo { tip: number; deckY: number; solids: Obb[]; ring: Pt[]; inset: number }
 
 const DECK = 0.045;
 
@@ -117,20 +121,25 @@ export function buildTerraces(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec) {
   }
 }
 
-export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): number {
+export function buildRoof(ctx: Ctx, inn: Ctx, m: Massing, p: Params, s: FacadeSpec): RoofInfo {
   const L = m.levels[m.N - 1], ring = L.top, yR = L.y1, N = m.N;
   const C = L.core;
   let tip = yR + p.parapet;
   ctx.floor = N; ctx.lit = N - 1;
   const inner = offsetSame(ring, s.wIn + 0.012);
-  ctx.poly('ceiling', inner, [], yR - SLAB_T, false);
+  // the main stair comes up through the slab when the deck is accessible
+  const w0 = m.sys.wells[0], up = m.roofAccess, bx = m.sys.x, bz = m.sys.z;
+  const hole: Pt[][] = up ? [[[bx + w0.x0, bz + w0.z1], [bx + w0.x1, bz + w0.z1], [bx + w0.x1, bz + w0.z0], [bx + w0.x0, bz + w0.z0]]] : [];
+  const solids: Obb[] = [], info = (t: number): RoofInfo => ({ tip: t, deckY: yR + DECK, solids, ring, inset: Math.abs(s.wIn) });
+  ctx.poly('ceiling', inner, hole, yR - SLAB_T, false);
   ctx.prism('slab', inner, yR - SLAB_T, inner, yR);
+  for (const h of hole) ctx.prism('slab', h.slice().reverse(), yR - SLAB_T, h.slice().reverse(), yR + DECK);
   ctx.lit = -1;
 
-  if (p.crown === 'sloped') return Math.max(tip, slopedCrown(ctx, m, p, s, L));
+  if (p.crown === 'sloped') return info(Math.max(tip, slopedCrown(ctx, m, p, s, L)));
 
   const deck = offsetSame(ring, s.wIn + 0.05);
-  ctx.poly('roofing', deck, [], yR + DECK, true);
+  ctx.poly('roofing', deck, hole, yR + DECK, true);
   buildParapet(ctx, p, s, L, p.parapet);
   ctx.floor = N; ctx.lit = -1;
   kerb(ctx, ring, yR, s.wIn);
@@ -156,14 +165,22 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
       for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) if (!inside(C.x + a * hx, C.z + b * hz, 2.4)) ok = false;
       if (ok) break;
     }
-    if (hx < 2.2 || hz < 2.2) { hx = Math.max(hx, 2.2); hz = Math.max(hz, 2.2); }
-    taken.push({ x: C.x, z: C.z, hx, hz });
     const wt = 0.2;
-    W.box('flash', -hx - 0.05, hx + 0.05, -0.02, 0.3, -hz - 0.05, hz + 0.05);
+    hx = Math.max(hx, 3.6); hz = Math.max(hz, m.sys.b1 + 1.4, -m.sys.b3 + 0.5);
+    const nb = Math.max(1, Math.floor((2 * hx - 1) / 2.6)), dc = -hx + 0.5 + ((2 * hx - 1) / nb) * (Math.floor(nb / 2) + 0.5);
+    const wallAt = (x0: number, x1: number, z0: number, z1: number) => solids.push(obb(C.x + (x0 + x1) / 2, C.z + (z0 + z1) / 2, 0, (x1 - x0) / 2, (z1 - z0) / 2, 0, ph));
+    wallAt(-hx, dc - 0.5, hz - wt, hz); wallAt(dc + 0.5, hx, hz - wt, hz); wallAt(-hx, hx, -hz, -hz + wt); wallAt(-hx, -hx + wt, -hz, hz); wallAt(hx - wt, hx, -hz, hz);
+    // machine room: hoists over the shafts, control cabinets, floor and lights
+    ctx.poly('floor', [[C.x - hx + wt, C.z + hz - wt], [C.x + hx - wt, C.z + hz - wt], [C.x + hx - wt, C.z - hz + wt], [C.x - hx + wt, C.z - hz + wt]], hole, y + 0.01, true);
+    for (const l of m.sys.shafts) { if (l.top < m.N - 1 || l.service || Math.abs(l.x) + 1.2 > hx) continue; const g = W.sub(l.x, 0, (l.z0 + l.z1) / 2); for (const e of [-0.55, 0.55]) g.box('steel', e - 0.07, e + 0.07, 0.05, 0.3, -1.05, 1.05); g.box('plant', -0.75, 0.75, 0.3, 0.38, -0.7, 0.7); g.rod('metalG', [-0.7, 0.85, 0], [0.15, 0.85, 0], 0.62); g.rod('steel', [0.18, 0.85, 0], [0.42, 0.85, 0], 0.86); g.box('pipeB', -0.72, 0.1, 0.38, 0.62, -0.32, 0.32); solids.push(obb(C.x + l.x, C.z + (l.z0 + l.z1) / 2, 0, 0.8, 0.95, 0, 1.4)); }
+    for (let x = -hx + 0.9; x < hx - 0.8; x += 0.95) { const g = W.sub(x, 0, -hz + wt + 0.28); g.box('metalG', -0.44, 0.44, 0.02, 2.0, -0.25, 0.25); g.box('trim', -0.4, 0.4, 0.12, 1.94, 0.25, 0.262); g.box('steel', 0.28, 0.31, 0.95, 1.12, 0.262, 0.285); } wallAt(-hx + 0.4, hx - 0.3, -hz + wt, -hz + wt + 0.55);
+    for (const x of [-hx * 0.5, hx * 0.5]) W.box('stairGlow', x - 0.6, x + 0.6, ph - 0.32, ph - 0.28, -0.06, 0.06);
     for (const q of [1, -1]) {
-      W.box('panel', -hx, hx, 0.3, ph, q > 0 ? hz - wt : -hz, q > 0 ? hz : -hz + wt, 4);
+      if (q > 0) { W.box('panel', -hx, dc - 0.5, 0.3, ph, hz - wt, hz, 4); W.box('panel', dc + 0.5, hx, 0.3, ph, hz - wt, hz, 4); W.box('panel', dc - 0.5, dc + 0.5, 2.36, ph, hz - wt, hz, 4); } else W.box('panel', -hx, hx, 0.3, ph, -hz, -hz + wt, 4);
       W.box('panel', q > 0 ? hx - wt : -hx, q > 0 ? hx : -hx + wt, 0.3, ph, -hz + wt, hz - wt, 4);
     }
+    taken.push({ x: C.x, z: C.z, hx, hz });
+    for (const [a, b2, c2, d2] of [[-hx - 0.05, dc - 0.55, hz - wt - 0.02, hz + 0.05], [dc + 0.55, hx + 0.05, hz - wt - 0.02, hz + 0.05], [-hx - 0.05, hx + 0.05, -hz - 0.05, -hz + wt], [-hx - 0.05, -hx + wt, -hz, hz], [hx - wt, hx + 0.05, -hz, hz]]) W.box('flash', a, b2, -0.02, 0.3, c2, d2);
     const rect: Pt[] = [[C.x - hx, C.z + hz], [C.x + hx, C.z + hz], [C.x + hx, C.z - hz], [C.x - hx, C.z - hz]];
     const R = (w: number) => offsetSame(rect, w);
     ctx.poly('roofing', R(-0.05), [], y + ph - 0.18, true);
@@ -179,11 +196,10 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
         if (sd === 0 && i === Math.floor(bays / 2)) {
           const c = (t0 + t1) / 2;
           // access door with frame, step, handle and bulkhead light
-          f.box('trim', c - 0.58, c + 0.58, 0.16, 2.42, -0.02, 0.05);
-          f.box('steel', c - 0.5, c + 0.5, 0.2, 2.34, 0.02, 0.066);
-          f.rod('trim', [c + 0.36, 1.18, 0.1], [c + 0.36, 1.42, 0.1], 0.024);
-          for (const yy of [1.2, 1.4]) f.rod('trim', [c + 0.36, yy, 0.06], [c + 0.36, yy, 0.1], 0.018);
-          f.box('concrete', c - 0.75, c + 0.75, -0.01, 0.15, 0.05, 0.95);
+          for (const e of [-1, 1]) f.box('trim', c + e * 0.54 - 0.045, c + e * 0.54 + 0.045, 0, 2.42, -0.22, 0.05);
+          f.box('trim', c - 0.585, c + 0.585, 2.34, 2.42, -0.22, 0.05);
+          const lf = f.sub(c + 0.5, 0, 0.06, 1.15); lf.box('steel', 0, 0.98, 0.02, 2.32, -0.024, 0.024); for (const e of [-1, 1]) lf.rod('trim', [0.86, 1.05, e * 0.05], [0.72, 1.05, e * 0.05], 0.022);
+          f.box('steel', c - 0.5, c + 0.5, -0.01, 0.02, -0.2, 0.08);
           f.box('trim', c - 0.17, c + 0.17, 2.62, 2.74, 0, 0.11);
           f.box('lampGlow', c - 0.14, c + 0.14, 2.606, 2.622, 0.01, 0.1);
           // paver walkway from the door towards the parapet
@@ -199,7 +215,7 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
       }
     }
     tip = Math.max(tip, y + ph);
-    if (!p.helipad) {
+    if (!p.helipad && p.roof !== 'antenna') {
       const T = W.sub(0, ph - 0.18, 0);
       const cw = Math.min(2.9, hx * 0.62), cd = Math.min(2.9, hz * 0.8);
       for (const q of [-1, 1]) {
@@ -216,6 +232,20 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
       tip = Math.max(tip, y + ph + 2.5);
     }
   }
+
+  // ---- stair bulkhead on open decks ----------------------------------------------------------
+  if (!p.penthouse && up) {
+    const f = new Frame(ctx, bx, yR, bz), x0 = w0.x0 - 0.22, x1 = w0.x1 + 0.22, z0 = w0.z0 - 0.22, z1 = w0.z1 + 0.22, bh = 3.05, mt = s.masonry ? s.pierMat : 'panel', d = w0.doorX;
+    const bw = (a: number, b: number, c: number, e: number) => { f.box(mt, a, b, 0, bh, c, e); solids.push(obb(bx + (a + b) / 2, bz + (c + e) / 2, 0, (b - a) / 2, (e - c) / 2, 0, bh)); };
+    bw(x0, x1, z0, w0.z0); bw(x0, w0.x0, w0.z0, w0.z1); bw(w0.x1, x1, w0.z0, w0.z1); bw(x0, d - 0.52, w0.z1, z1); bw(d + 0.52, x1, w0.z1, z1); f.box(mt, d - 0.52, d + 0.52, 2.25, bh, w0.z1, z1);
+    f.box('coping', x0 - 0.12, x1 + 0.12, bh, bh + 0.16, z0 - 0.12, z1 + 0.12); f.box('trim', d - 0.58, d - 0.52, 0, 2.31, w0.z1 - 0.02, z1 + 0.03); f.box('trim', d + 0.52, d + 0.58, 0, 2.31, w0.z1 - 0.02, z1 + 0.03); f.box('trim', d - 0.58, d + 0.58, 2.25, 2.31, w0.z1 - 0.02, z1 + 0.03);
+    const lf = f.sub(d + 0.5, 0, z1 + 0.02, 1.35); lf.box('steel', 0, 0.98, 0.05, 2.23, -0.022, 0.022); f.box('trim', d - 0.17, d + 0.17, 2.5, 2.62, z1, z1 + 0.11); f.box('lampGlow', d - 0.14, d + 0.14, 2.486, 2.502, z1 + 0.01, z1 + 0.1);
+    taken.push({ x: bx, z: bz + (z0 + z1) / 2 + 0.6, hx: (x1 - x0) / 2, hz: (z1 - z0) / 2 + 0.7 });
+    tip = Math.max(tip, yR + bh);
+  }
+  const take = (x: number, z: number, a: number, b: number) => { taken.push({ x, z, hx: a, hz: b }); };
+  tip = Math.max(tip, buildCrown({ ctx, m, p, s, L, ring, y, C, take, free, solids, spire: (at, H) => spire(ctx, at, m, p, s, H) }));
+  void inn;
 
   // ---- helipad on steel legs over the penthouse or the roof slab ---------------------------
   const roofYAt = (x: number, z: number) => (p.penthouse && Math.abs(x - C.x) < hx - 0.1 && Math.abs(z - C.z) < hz - 0.1 ? y + ph - 0.18 : y);
@@ -284,7 +314,7 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
   };
   const F0 = new Frame(ctx, 0, y, 0);
   let spireAt: V3 | null = null;
-  if (p.spire) {
+  if (p.spire && p.roof !== 'tiered') {
     if (padR === 0) spireAt = p.penthouse ? [C.x, y + ph - 0.18, C.z] : [C.x, y, C.z];
     else {
       const q = spot(1.2, 1.2, (x, z) => -Math.hypot(x - C.x, z - C.z) + (z - C.z) * 0.4);
@@ -293,7 +323,7 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
     if (spireAt && !p.penthouse) taken.push({ x: spireAt[0], z: spireAt[2], hx: 1.7, hz: 1.7 });
     if (spireAt && padR) taken.push({ x: spireAt[0], z: spireAt[2], hx: 1.4, hz: 1.4 });
   }
-  if (spireAt) tip = Math.max(tip, spire(ctx, spireAt, m, p, s));
+  if (spireAt) { tip = Math.max(tip, spire(ctx, spireAt, m, p, s, 0)); solids.push(obb(spireAt[0], spireAt[2], 0, 1.5, 1.5)); }
   if (p.waterTank) {
     const q = spot(2.1, 2.1, (x, z) => -(x - C.x) * 0.8 - (z - C.z));
     if (q) { taken.push({ x: q[0], z: q[1], hx: 2.1, hz: 2.1 }); tip = Math.max(tip, waterTank(F0.sub(q[0], 0, q[1]))); }
@@ -303,7 +333,7 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
     if (q) { taken.push({ x: q[0], z: q[1], hx: 0.9, hz: 0.9 }); tip = Math.max(tip, antennas(F0.sub(q[0], 0, q[1]))); }
     else if (p.penthouse && !p.helipad) tip = Math.max(tip, antennas(W.sub(-hx * 0.02, ph - 0.18, -hz * 0.3)));
   }
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < Math.round(4 * p.roofMech); i++) {
     const sx = i % 2 ? 1 : -1, sz = i < 2 ? 1 : -1;
     const q = spot(1.55, 0.95, (x, z) => Math.hypot(x - (C.x + sx * (hx + 3)), z - (C.z + sz * (hz * 0.4))));
     if (!q) continue;
@@ -333,7 +363,7 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
   }
   const r = ctx.rng;
   const b = bounds(ring);
-  for (let i = 0, k = 0; i < 90 && k < 9; i++) {
+  for (let i = 0, k = 0; i < 90 && k < Math.round(9 * p.roofMech); i++) {
     const x = r.range(b.x0, b.x1), z = r.range(b.z0, b.z1);
     if (!free(x, z, 0.35, 0.35, railIn + 0.2)) continue;
     taken.push({ x, z, hx: 0.35, hz: 0.35 });
@@ -350,11 +380,15 @@ export function buildRoof(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec): numbe
     const f = new Frame(ctx, cop[i][0], yR + p.parapet + 0.05, cop[i][1]);
     f.post('steel', 0, 0, -0.01, 0.03, 0.14); f.rod('steel', [0, 0, 0], [0, 0.85, 0], 0.018);
   }
-  return tip;
+  // roof drains with leaf guards in the low points along the parapet
+  const gut = offsetSame(ring, s.wIn - 0.42), ge = edgesOf(gut);
+  for (let i = 0; i < gut.length; i += L.tier.smooth ? Math.max(1, Math.round(gut.length / 8)) : 1) { const u = ge[i].len * 0.5, x = gut[i][0] + ge[i].tx * u, z = gut[i][1] + ge[i].tz * u; if (L.tier.smooth || ge[i].len > 5) { F0.post('steel', x, z, -0.01, 0.015, 0.34); F0.post('plantDark', x, z, 0, 0.1, 0.2, 'dome'); } }
+  for (const t of taken) if (t.hx < 4 && !(p.penthouse && t.x === C.x && t.z === C.z)) solids.push(obb(t.x, t.z, 0, Math.max(0.1, t.hx - 0.05), Math.max(0.1, t.hz - 0.05), 0, 2));
+  return info(tip);
 }
 
-function spire(ctx: Ctx, at: V3, m: Massing, p: Params, s: FacadeSpec): number {
-  const H = clamp(m.topY * 0.2, 14, 72), f = new Frame(ctx, at[0], at[1], at[2]);
+function spire(ctx: Ctx, at: V3, m: Massing, p: Params, s: FacadeSpec, height: number): number {
+  const H = height || clamp(m.topY * 0.2, 14, 72) * p.crownH, f = new Frame(ctx, at[0], at[1], at[2]);
   const deco = s.style === 'artdeco' || s.style === 'postmodern';
   const mat = 'spire', w = clamp(H * 0.032, 0.7, 1.9);
   f.box('concrete', -w * 0.95, w * 0.95, -0.01, 0.55, -w * 0.95, w * 0.95);
@@ -526,7 +560,7 @@ function slopedCrown(ctx: Ctx, m: Massing, p: Params, s: FacadeSpec, L: Level): 
     f.box('flash', -1.15, 1.15, plane(x, z + 1.15) - 0.1, plane(x, z - 1.15) + 0.4, -1.15, 1.15);
     return [x, plane(x, z - 1.15) + 0.4 + 0 * y, z];
   };
-  if (p.spire) tip = Math.max(tip, spire(ctx, mount(bx, back[1] + 0.6), m, p, s));
+  if (p.spire) tip = Math.max(tip, spire(ctx, mount(bx, back[1] + 0.6), m, p, s, 0));
   if (p.antenna) tip = Math.max(tip, antennas(new Frame(ctx, ...mount(bx + (p.spire ? 4.5 : 0), back[1] + 0.6))));
   return tip;
 }

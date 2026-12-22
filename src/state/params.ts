@@ -1,3 +1,7 @@
+import {
+  entrancePatch, INTERIOR_DEFAULTS, roofPatch, TRANSPORT_KEYS, type EntranceId, type EntranceParams, type InteriorParams, type RoofId, type RoofParams, type TransportParams,
+} from './options';
+
 /** Every tweakable value of the generator lives in one flat, serialisable object. */
 
 export type ShapeId =
@@ -7,11 +11,10 @@ export type StyleId =
   | 'modern' | 'artdeco' | 'brutalist' | 'postmodern' | 'international' | 'hightech' | 'parametric';
 export type WindowType = 'full' | 'punched' | 'ribbon' | 'grid';
 export type StructureId = 'none' | 'xbrace' | 'diagrid';
-export type PlazaId = 'granite' | 'concrete' | 'travertine' | 'basalt';
 export type Side = 'front' | 'right' | 'back' | 'left';
 export type CrownId = 'flat' | 'stepped' | 'sloped';
 
-export interface Params {
+export interface Params extends InteriorParams, TransportParams, EntranceParams, RoofParams {
   // shape
   shape: ShapeId;
   floors: number;
@@ -41,30 +44,14 @@ export interface Params {
   frameColor: string;
   panelColor: string;
   stoneColor: string;
-  // ground & base plate
-  plateSize: number;
-  plaza: PlazaId;
+  // base and entrance position; the entrance and roof build-ups live in ./options
   entranceSide: Side;
   entrancePos: number;
-  canopySize: number;
-  revolving: boolean;
   podium: boolean;
   podiumHeight: number;
   groundHeight: number;
-  bollards: boolean;
-  planters: boolean;
-  benches: boolean;
-  lamps: boolean;
-  drains: boolean;
-  // roof
-  crown: CrownId;
-  parapet: number;
-  penthouse: boolean;
-  helipad: boolean;
-  spire: boolean;
-  antenna: boolean;
-  waterTank: boolean;
-  railing: boolean;
+  /** night-time crown and roof lighting */
+  roofLight: number;
   // weathering
   scratch: number;
   scratchDensity: number;
@@ -93,7 +80,6 @@ export interface Params {
   litRatio: number;
   fog: number;
   clouds: number;
-  skyline: boolean;
   shadows: boolean;
   shadowSoft: number;
   exposure: number;
@@ -103,9 +89,10 @@ export interface Params {
 export const GEOMETRY_KEYS: (keyof Params)[] = [
   'shape', 'floors', 'width', 'depth', 'floorHeight', 'taper', 'twist', 'chamfer', 'setback', 'setbackEvery',
   'crownTaper', 'seed', 'style', 'structure', 'windowType', 'windowWidth', 'windowHeight', 'mullionSpacing',
-  'spandrel', 'finDepth', 'plateSize', 'entranceSide', 'entrancePos', 'canopySize', 'revolving', 'podium',
-  'podiumHeight', 'groundHeight', 'bollards', 'planters', 'benches', 'lamps', 'drains', 'crown', 'parapet',
-  'penthouse', 'helipad', 'spire', 'antenna', 'waterTank', 'railing',
+  'spandrel', 'finDepth', 'entranceSide', 'entrancePos', 'podium', 'podiumHeight', 'groundHeight', 'roof', 'crown', 'parapet',
+  'penthouse', 'helipad', 'spire', 'antenna', 'waterTank', 'railing', 'crownH', 'roofMech',
+  'entrance', 'entW', 'entH', 'doorCfg', 'doorMat', 'frameMat', 'canopy', 'canopyW', 'canopyD', 'columns', 'entLight', 'entDetail',
+  ...TRANSPORT_KEYS,
 ];
 
 const WEATHER_DEFAULTS = {
@@ -115,7 +102,7 @@ const WEATHER_DEFAULTS = {
 };
 
 const LIGHT_DEFAULTS = {
-  time: 10.2, sunAngle: 0, interiorGlow: 0.7, litRatio: 0.62, fog: 0.16, clouds: 0.45, skyline: true,
+  time: 10.2, sunAngle: 0, interiorGlow: 0.7, litRatio: 0.62, fog: 0.16, clouds: 0.45,
   shadows: true, shadowSoft: 0.4, exposure: 1,
 };
 
@@ -126,11 +113,8 @@ export const DEFAULTS: Params = {
   windowType: 'full', windowWidth: 1, windowHeight: 1, mullionSpacing: 1.5, spandrel: 0.95, finDepth: 0.12,
   glassColor: '#7fa1b0', glassReflect: 0.52, tintVariation: 0.3, frameColor: '#a3a9ad', panelColor: '#7d878d',
   stoneColor: '#b9b1a4',
-  plateSize: 116, plaza: 'granite', entranceSide: 'front', entrancePos: 0, canopySize: 1, revolving: true,
-  podium: false, podiumHeight: 16, groundHeight: 7.5,
-  bollards: true, planters: true, benches: true, lamps: true, drains: true,
-  crown: 'flat', parapet: 2.2, penthouse: true, helipad: false, spire: false, antenna: true, waterTank: false,
-  railing: false,
+  entranceSide: 'front', entrancePos: 0, podium: false, podiumHeight: 16, groundHeight: 7.5, roofLight: 0.8,
+  ...INTERIOR_DEFAULTS, ...entrancePatch('glassLobby'), ...roofPatch('mechPenthouse'),
   ...WEATHER_DEFAULTS,
   off: {},
   ...LIGHT_DEFAULTS,
@@ -141,44 +125,44 @@ export const STYLE_PRESETS: Record<StyleId, Partial<Params>> = {
   modern: {
     windowType: 'full', windowWidth: 1, windowHeight: 1, mullionSpacing: 1.5, spandrel: 0.95, finDepth: 0.12,
     glassColor: '#7fa1b0', glassReflect: 0.52, frameColor: '#a3a9ad', panelColor: '#7d878d', stoneColor: '#b9b1a4',
-    structure: 'none', crown: 'flat', setback: 0, crownTaper: 0, parapet: 2.2, penthouse: true, spire: false,
-    helipad: false, antenna: true, waterTank: false, railing: false, plaza: 'granite', groundHeight: 7.5,
+    structure: 'none', setback: 0, crownTaper: 0, groundHeight: 7.5,
+    ...roofPatch('mechPenthouse'), ...entrancePatch('glassLobby'), interiorStyle: 'auto', stairType: 'commercial', stairMat: 'terrazzo', railMat: 'steel', cabin: 'steel', liftMat: 'steel',
   },
   artdeco: {
     windowType: 'punched', windowWidth: 0.56, windowHeight: 0.88, mullionSpacing: 2.6, spandrel: 1.25, finDepth: 0.36,
     glassColor: '#5d7177', glassReflect: 0.3, frameColor: '#6a5a42', panelColor: '#756347', stoneColor: '#cfc2a8',
-    structure: 'none', crown: 'stepped', setback: 2.2, setbackEvery: 17, crownTaper: 0, parapet: 1.3, penthouse: false,
-    spire: true, helipad: false, antenna: false, waterTank: false, railing: false, plaza: 'travertine', groundHeight: 8.5,
+    structure: 'none', setback: 2.2, setbackEvery: 17, crownTaper: 0, groundHeight: 8.5,
+    ...roofPatch('decoCrown'), ...entrancePatch('decoPortal'), interiorStyle: 'auto', stairType: 'curved', stairMat: 'marble', railMat: 'brass', cabin: 'bronze', liftMat: 'bronze',
   },
   brutalist: {
     windowType: 'grid', windowWidth: 0.66, windowHeight: 0.82, mullionSpacing: 3.3, spandrel: 1.3, finDepth: 0.6,
     glassColor: '#47555b', glassReflect: 0.26, frameColor: '#3a3733', panelColor: '#8a8680', stoneColor: '#aba69c',
-    structure: 'none', crown: 'flat', setback: 0, crownTaper: 0, parapet: 1.8, penthouse: true, spire: false,
-    helipad: false, antenna: true, waterTank: false, railing: false, plaza: 'concrete', groundHeight: 7,
+    structure: 'none', setback: 0, crownTaper: 0, groundHeight: 7,
+    ...roofPatch('parapet'), ...entrancePatch('brutalPortal'), interiorStyle: 'auto', stairType: 'concrete', stairMat: 'concrete', railMat: 'black', cabin: 'walnut', liftMat: 'black',
   },
   postmodern: {
     windowType: 'punched', windowWidth: 0.56, windowHeight: 0.68, mullionSpacing: 3, spandrel: 1.2, finDepth: 0.2,
     glassColor: '#557180', glassReflect: 0.42, frameColor: '#47524f', panelColor: '#8a6a5b', stoneColor: '#cfae98',
-    structure: 'none', crown: 'sloped', setback: 0, crownTaper: 0, parapet: 1.3, penthouse: false, spire: false,
-    helipad: false, antenna: false, waterTank: false, railing: false, plaza: 'granite', groundHeight: 8.5,
+    structure: 'none', setback: 0, crownTaper: 0, groundHeight: 8.5,
+    ...roofPatch('sloped'), ...entrancePatch('stoneLuxury'), interiorStyle: 'auto', stairType: 'curved', stairMat: 'marble', railMat: 'brass', cabin: 'walnut', liftMat: 'bronze',
   },
   international: {
     windowType: 'grid', windowWidth: 0.87, windowHeight: 0.96, mullionSpacing: 3, spandrel: 0.95, finDepth: 0.32,
     glassColor: '#4a5a60', glassReflect: 0.36, frameColor: '#35302b', panelColor: '#dedbd3', stoneColor: '#d6d2c8',
-    structure: 'none', crown: 'flat', setback: 0, crownTaper: 0, parapet: 1.3, penthouse: true, spire: false,
-    helipad: false, antenna: false, waterTank: false, railing: true, plaza: 'travertine', groundHeight: 7.5,
+    structure: 'none', setback: 0, crownTaper: 0, groundHeight: 7.5,
+    ...roofPatch('observation'), ...entrancePatch('steelFrame'), interiorStyle: 'auto', stairType: 'glass', stairMat: 'terrazzo', railMat: 'steel', cabin: 'steel', liftMat: 'steel',
   },
   hightech: {
     windowType: 'full', windowWidth: 1, windowHeight: 0.94, mullionSpacing: 1.8, spandrel: 1, finDepth: 0.62,
     glassColor: '#87a8ae', glassReflect: 0.46, frameColor: '#c4c9cc', panelColor: '#aeb6ba', stoneColor: '#b3b3af',
-    structure: 'xbrace', crown: 'flat', setback: 0, crownTaper: 0, parapet: 1.4, penthouse: true, spire: false,
-    helipad: true, antenna: true, waterTank: false, railing: true, plaza: 'basalt', groundHeight: 8,
+    structure: 'xbrace', setback: 0, crownTaper: 0, groundHeight: 8,
+    ...roofPatch('helipad'), ...entrancePatch('techPortal'), interiorStyle: 'auto', stairType: 'industrial', stairMat: 'steel', railMat: 'steel', cabin: 'panorama', liftMat: 'steel',
   },
   parametric: {
     windowType: 'full', windowWidth: 1, windowHeight: 1, mullionSpacing: 1.5, spandrel: 0.9, finDepth: 0.9,
     glassColor: '#6c8c99', glassReflect: 0.48, frameColor: '#cfcfca', panelColor: '#e6e3dc', stoneColor: '#d5d0c6',
-    structure: 'none', crown: 'flat', setback: 0, crownTaper: 0.2, parapet: 2, penthouse: true, spire: false,
-    helipad: false, antenna: false, waterTank: false, railing: false, plaza: 'granite', groundHeight: 7.5,
+    structure: 'none', setback: 0, crownTaper: 0.2, groundHeight: 7.5,
+    ...roofPatch('parametric'), ...entrancePatch('sculptural'), interiorStyle: 'auto', stairType: 'glass', stairMat: 'oak', railMat: 'steel', cabin: 'mirror', liftMat: 'white',
   },
 };
 
@@ -196,7 +180,7 @@ export function shapePatch(shape: ShapeId, cur: Params): Partial<Params> {
     case 'diagrid': return { ...base, ...reset, structure: 'diagrid', chamfer: Math.max(cur.chamfer, 6) };
     case 'triangle': return { ...base, ...reset, width: Math.max(cur.width, 54), depth: Math.max(cur.depth, 48), chamfer: 4 };
     case 'L': case 'U': case 'T':
-      return { ...base, ...reset, width: Math.max(cur.width, 54), depth: Math.max(cur.depth, 48), chamfer: 0, plateSize: Math.max(cur.plateSize, 124) };
+      return { ...base, ...reset, width: Math.max(cur.width, 54), depth: Math.max(cur.depth, 48), chamfer: 0 };
     case 'oval': return { ...base, ...reset, width: Math.max(cur.width, 54), depth: Math.min(cur.depth, 36), chamfer: 0 };
     default: return { ...base, ...reset, chamfer: 0 };
   }
@@ -232,11 +216,11 @@ export const HERO_PRESETS: HeroPreset[] = [
   },
   {
     id: 'diagrid', name: 'Diagrid Cylinder', note: 'Round tower, steel lattice',
-    params: { ...STYLE_PRESETS.modern, style: 'hightech', finDepth: 0, windowHeight: 1, structure: 'diagrid', shape: 'cylinder', chamfer: 0, floors: 48, width: 46, depth: 46, frameColor: '#d7d9d8', panelColor: '#c9cdce', taper: 0.18, crownTaper: 0.3, antenna: false, seed: 2004 },
+    params: { ...STYLE_PRESETS.modern, style: 'hightech', finDepth: 0, windowHeight: 1, structure: 'diagrid', shape: 'cylinder', chamfer: 0, floors: 48, width: 46, depth: 46, frameColor: '#d7d9d8', panelColor: '#c9cdce', taper: 0.18, crownTaper: 0.3, ...roofPatch('diagridCrown'), ...entrancePatch('curvedGlass'), seed: 2004 },
   },
   {
     id: 'supertall', name: 'Tapered Supertall', note: '96 floors with spire',
-    params: { ...STYLE_PRESETS.modern, shape: 'tapered', taper: 0.46, chamfer: 3, floors: 96, width: 54, depth: 54, spire: true, antenna: false, plateSize: 136, glassColor: '#8aa6b4', finDepth: 0.2, seed: 2030 },
+    params: { ...STYLE_PRESETS.modern, shape: 'tapered', taper: 0.46, chamfer: 3, floors: 96, width: 54, depth: 54, ...roofPatch('spire'), ...entrancePatch('atrium'), glassColor: '#8aa6b4', finDepth: 0.2, seed: 2030 },
   },
 ];
 
@@ -273,8 +257,21 @@ export function randomParams(cur: Params): Params {
   if (style === 'postmodern') p.stoneColor = pick(['#cfae98', '#c9b79c', '#b9a9a0', '#d3c3ad']);
   if (style === 'artdeco') p.stoneColor = pick(['#cfc2a8', '#c5b394', '#bdb5a8']);
   p.podium = Math.random() < 0.3;
-  p.plateSize = Math.max(p.plateSize, Math.max(p.width, p.depth) + 72);
-  if (Math.random() < 0.2) p.spire = true;
+  const roofs: Record<StyleId, RoofId[]> = {
+    modern: ['mechPenthouse', 'observation', 'illuminated', 'cantilever', 'skyGarden', 'dome', 'antenna', 'spire', 'geometric'],
+    artdeco: ['decoCrown', 'spire', 'tiered', 'multiSpire', 'terraced'], brutalist: ['parapet', 'mechPenthouse', 'terraced', 'cantilever', 'skyGarden'],
+    postmodern: ['sloped', 'dome', 'tiered', 'curved', 'multiSpire'], international: ['parapet', 'observation', 'cantilever', 'mechPenthouse', 'antenna'],
+    hightech: ['helipad', 'techSteel', 'diagridCrown', 'antenna', 'curved'], parametric: ['parametric', 'geometric', 'curved', 'dome', 'illuminated'],
+  };
+  const ents: Record<StyleId, EntranceId[]> = {
+    modern: ['glassLobby', 'doubleHeight', 'recessed', 'cantilever', 'curvedGlass', 'frameless', 'revolvingDrum', 'slidingMulti', 'atrium', 'asymmetric'],
+    artdeco: ['decoPortal', 'stoneLuxury', 'symmetric', 'hotel'], brutalist: ['brutalPortal', 'recessed', 'podiumSteps', 'cantilever'],
+    postmodern: ['stoneLuxury', 'grandColumns', 'symmetric', 'hotel'], international: ['steelFrame', 'glassLobby', 'slidingMulti', 'doubleHeight', 'grandColumns'],
+    hightech: ['techPortal', 'steelFrame', 'slidingMulti', 'cantilever'], parametric: ['sculptural', 'curvedGlass', 'asymmetric', 'atrium'],
+  };
+  p = { ...p, ...roofPatch(pick(roofs[style])), ...entrancePatch(pick(ents[style])) };
+  p.elevators = between(4, 10, 2);
+  p.furnSeed = Math.floor(Math.random() * 9999);
   p.time = pick([8.4, 9.5, 10.2, 14.5, 16.2, 17.6]);
   return p;
 }

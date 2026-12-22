@@ -1,199 +1,143 @@
 import type { Params } from '../state/params';
-import { clamp } from '../core/rng';
-import type { Pt } from '../core/poly';
+import type { LobbyLine } from '../core/lobby';
 import type { Massing } from '../core/massing';
+import type { Pt } from '../core/poly';
+import { clamp } from '../core/rng';
+import { obb, type Obb } from '../interior/planner';
 import type { Ctx, Frame, V3 } from './sink';
 import type { FacadeSpec } from './spec';
 
-const HEAD = 2.45;
+export const HEAD = 2.5;
+/** Moving part of the entrance, animated by the game layer. `t` runs along the facade, origin on the door plane. */
+export interface EntDoor { kind: 'slide' | 'swing' | 'revolve'; t: number; w: number; dir: 1 | -1; x: number; y: number; z: number; tx: number; tz: number; mat: Params['doorMat']; frame: string; r: number }
+export interface EntranceBuilt { doors: EntDoor[]; solids: Obb[] }
 
-/** Glazed leaf with stiles, rails and pull handles. Local origin: hinge side bottom, leaf runs along +t. */
-function leaf(f: Frame, t0: number, t1: number, handleAt: number) {
-  const y1 = HEAD - 0.012, y0 = 0.014;
-  f.box('frame', t0, t0 + 0.06, y0, y1, -0.026, 0.026);
-  f.box('frame', t1 - 0.06, t1, y0, y1, -0.026, 0.026);
-  f.box('frame', t0 + 0.06, t1 - 0.06, y1 - 0.085, y1, -0.025, 0.025);
-  f.box('frame', t0 + 0.06, t1 - 0.06, y0, y0 + 0.2, -0.025, 0.025);
-  f.box('lobbyGlass', t0 + 0.05, t1 - 0.05, y0 + 0.19, y1 - 0.075, -0.012, 0.012, 1, 0, 'pane');
-  for (const s of [1, -1]) {
-    f.rod('steel', [handleAt, 0.78, s * 0.085], [handleAt, 1.72, s * 0.085], 0.034);
-    for (const y of [0.92, 1.58]) f.rod('steel', [handleAt, y, s * 0.02], [handleAt, y, s * 0.085], 0.02);
+const FRAME: Record<Params['frameMat'], string> = { steel: 'steel', black: 'frBlack', bronze: 'frBronze', white: 'frWhite' };
+
+/** Door leaf in its own frame: hinge edge at t = 0, leaf along +t. Built once per leaf and moved as a rigid part. */
+export function buildLeaf(f: Frame, w: number, mat: Params['doorMat'], fr: string, handle: boolean) {
+  const y1 = HEAD - 0.015, y0 = 0.014;
+  f.box(fr, 0, 0.06, y0, y1, -0.026, 0.026); f.box(fr, w - 0.06, w, y0, y1, -0.026, 0.026);
+  f.box(fr, 0.06, w - 0.06, y1 - 0.09, y1, -0.025, 0.025); f.box(fr, 0.06, w - 0.06, y0, y0 + 0.17, -0.025, 0.025);
+  if (mat === 'glass') f.box('entGlass', 0.05, w - 0.05, y0 + 0.16, y1 - 0.08, -0.012, 0.012, 1, 0, 'pane');
+  else {
+    const m = mat === 'steel' ? 'steel' : mat === 'bronze' ? 'deco' : 'woodD';
+    if (mat === 'wood') for (let i = 0; i < Math.round((w - 0.12) / 0.09); i++) f.box(m, 0.063 + i * 0.09, 0.063 + i * 0.09 + 0.084, y0 + 0.17, y1 - 0.09, -0.02, 0.02);
+    else { f.box(m, 0.06, w - 0.06, y0 + 0.17, 0.95, -0.02, 0.02); f.box(m, 0.06, w - 0.06, 1.95, y1 - 0.09, -0.02, 0.02); for (const s of [1, -1]) { f.box(fr, 0.12, w - 0.12, 0.28, 0.86, s > 0 ? 0.02 : -0.032, s > 0 ? 0.032 : -0.02); f.box(fr, 0.12, w - 0.12, 2.03, y1 - 0.17, s > 0 ? 0.02 : -0.032, s > 0 ? 0.032 : -0.02); } f.box('entGlass', 0.05, w - 0.05, 0.94, 1.96, -0.01, 0.01, 1, 0, 'pane'); }
   }
+  if (handle) for (const s of [1, -1]) { f.rod(mat === 'bronze' ? 'deco' : 'steel', [w - 0.13, 0.72, s * 0.085], [w - 0.13, 1.78, s * 0.085], 0.036); for (const y of [0.86, 1.64]) f.rod('steel', [w - 0.13, y, s * 0.02], [w - 0.13, y, s * 0.085], 0.02); }
 }
-
-function fixed(f: Frame, t0: number, t1: number) {
-  if (t1 - t0 < 0.1) { f.box('frame', t0, t1, 0, HEAD, -0.05, 0.05); return; }
-  f.box('skirt', t0, t1, -0.005, 0.2, -0.07, 0.055);
-  f.box('frame', t0, t1, 0.2, 0.25, -0.05, 0.045);
-  f.box('lobbyGlass', t0 + 0.02, t1 - 0.02, 0.24, HEAD + 0.01, -0.03, 0, 1, 0, 'pane');
-}
-
-/** Real revolving door: curved side screens, four wings on a shaft, drum canopy and mat. */
-function revolving(ctx: Ctx, f: Frame, r: number) {
-  const top = HEAD + 0.17, clear = 2.18;
-  const N = 36;
-  const ring = (q: number): Pt[] => {
-    const out: Pt[] = [];
-    for (let i = 0; i < N; i++) { const a = -(i / N) * Math.PI * 2 + Math.PI / 2; out.push(f.xz(Math.cos(a) * q, Math.sin(a) * q)); }
-    return out;
-  };
-  const y = f.y;
-  ctx.prism('frame', ring(r + 0.06), y + clear, ring(r + 0.06), y + top, 'both');
-  ctx.prism('trim', ring(r + 0.066), y + clear + 0.02, ring(r + 0.066), y + clear + 0.05, 'none');
-  ctx.prism('trim', ring(r + 0.066), y + top - 0.05, ring(r + 0.066), y + top - 0.025, 'none');
-  f.post('mat', 0, 0, -0.01, 0.014, (r - 0.05) * 2);
+/** Four glazed wings on a central shaft. */
+export function buildWings(f: Frame, r: number, fr: string) {
+  const q = r - 0.05, clear = 2.24;
   f.post('steel', 0, 0, 0, clear, 0.085);
-  // quarter screens left and right
-  const half = 0.92;
-  for (const s of [0, Math.PI]) {
-    const K = 10;
-    for (let i = 0; i < K; i++) {
-      const a = s - half + (2 * half * i) / K, b = s - half + (2 * half * (i + 1)) / K;
-      const A = (ang: number, q: number, yy: number): V3 => [Math.cos(ang) * q, yy, Math.sin(ang) * q];
-      f.quad('curveGlass', A(b, r, 0.09), A(a, r, 0.09), A(a, r, clear), A(b, r, clear), 1);
-      f.quad('curveGlass', A(a, r - 0.02, 0.09), A(b, r - 0.02, 0.09), A(b, r - 0.02, clear), A(a, r - 0.02, clear), 1);
-      f.quad('frame', A(b, r + 0.03, 0), A(a, r + 0.03, 0), A(a, r + 0.03, 0.1), A(b, r + 0.03, 0.1));
-      f.quad('frame', A(a, r - 0.04, 0), A(b, r - 0.04, 0), A(b, r - 0.04, 0.1), A(a, r - 0.04, 0.1));
-      f.quad('frame', A(b, r + 0.03, 0.1), A(a, r + 0.03, 0.1), A(a, r - 0.04, 0.1), A(b, r - 0.04, 0.1));
-    }
-    for (const e of [-half, half]) f.post('frame', Math.cos(s + e) * r, Math.sin(s + e) * r, 0, clear, 0.075);
-  }
-  for (let k = 0; k < 4; k++) {
-    const w = f.sub(0, 0, 0, 0.42 + (k * Math.PI) / 2);
-    const q = r - 0.05;
-    w.box('frame', q - 0.055, q, 0.03, clear - 0.02, -0.02, 0.02);
-    w.box('frame', 0.05, q - 0.055, 0.03, 0.2, -0.019, 0.019);
-    w.box('frame', 0.05, q - 0.055, clear - 0.09, clear - 0.02, -0.019, 0.019);
-    w.box('lobbyGlass', 0.04, q - 0.045, 0.19, clear - 0.08, -0.008, 0.008, 1, 0, 'pane');
-    w.rod('steel', [q * 0.3, 1.05, 0.06], [q * 0.8, 1.05, 0.06], 0.03);
-    for (const t of [0.32, 0.78]) w.rod('steel', [q * t, 1.05, 0.015], [q * t, 1.05, 0.06], 0.02);
-  }
+  for (let k = 0; k < 4; k++) { const w = f.sub(0, 0, 0, (k * Math.PI) / 2); w.box(fr, q - 0.055, q, 0.03, clear - 0.02, -0.02, 0.02); w.box(fr, 0.05, q - 0.055, 0.03, 0.2, -0.019, 0.019); w.box(fr, 0.05, q - 0.055, clear - 0.09, clear - 0.02, -0.019, 0.019); w.box('entGlass', 0.04, q - 0.045, 0.19, clear - 0.08, -0.008, 0.008, 1, 0, 'pane'); for (const s of [1, -1]) w.rod('steel', [q * 0.3, 1.05, s * 0.06], [q * 0.8, 1.05, s * 0.06], 0.03); }
 }
 
-/** Door wall at the back of the entrance recess; frame origin on its centreline at lobby floor level. */
-export function buildDoors(ctx: Ctx, f: Frame, ew: number, hs: number, p: Params, recess: number) {
-  const half = ew / 2 - 0.15;
-  type Unit = { a: number; b: number; k: 'pair' | 'leaf' | 'fixed' | 'drum' };
-  const units: Unit[] = [];
-  const side = (a: number, b: number) => {
-    // as many double doors as fit, remaining width becomes sidelights
-    const w = b - a, n = Math.floor(w / 1.86);
-    if (n >= 1) {
-      const rest = (w - n * 1.86) / 2;
-      if (rest > 0.02) units.push({ a, b: a + rest, k: 'fixed' });
-      for (let i = 0; i < n; i++) units.push({ a: a + rest + i * 1.86, b: a + rest + (i + 1) * 1.86, k: 'pair' });
-      if (rest > 0.02) units.push({ a: b - rest, b, k: 'fixed' });
-    } else if (w >= 1.0) {
-      const rest = (w - 0.96) / 2;
-      if (rest > 0.02) units.push({ a, b: a + rest, k: 'fixed' });
-      units.push({ a: a + rest, b: a + rest + 0.96, k: 'leaf' });
-      if (rest > 0.02) units.push({ a: b - rest, b, k: 'fixed' });
-    } else if (w > 0.05) units.push({ a, b, k: 'fixed' });
-  };
-  const r = Math.min(1.28, half - 0.12);
-  if (p.revolving) {
-    side(-half, -r - 0.09);
-    units.push({ a: -r - 0.09, b: r + 0.09, k: 'drum' });
-    side(r + 0.09, half);
-  } else side(-half, half);
+/** Everything around the doors: portal, canopy, columns, lights and the door wall itself. `f` sits on the facade line, +n outwards. */
+export function buildEntrance(ctx: Ctx, f: Frame, m: Massing, p: Params, s: FacadeSpec, line: LobbyLine): EntranceBuilt {
+  const E = m.entrance, doors: EntDoor[] = [], solids: Obb[] = [], fr = FRAME[p.frameMat], hs = line.hs, id = p.entrance, det = p.entDetail;
+  const rot = Math.atan2(f.nx, f.nz);
+  const block = (t0: number, t1: number, n0: number, n1: number) => { const [x, z] = f.xz((t0 + t1) / 2, (n0 + n1) / 2); solids.push(obb(x, z, rot, Math.abs(t1 - t0) / 2, Math.abs(n1 - n0) / 2, 0, 3)); };
+  const box = (mat: string, t0: number, t1: number, y0: number, y1: number, n0: number, n1: number, solid = false) => { f.box(mat, t0, t1, y0, y1, n0, n1); if (solid && y0 < 1.5) block(t0, t1, n0, n1); };
+  const wall = s.wall === 'spandrel' ? 'panel' : s.wall, stone = wall === 'stone' ? 'stone' : 'entStone', metal = p.doorMat === 'bronze' || p.frameMat === 'bronze' ? 'deco' : fr;
 
+  // ---- door wall -------------------------------------------------------------------------------------------------
+  const D = f.sub(0, 0, line.dn), half = E.ew / 2 - 0.15;
+  type U = { a: number; b: number; k: 'pair' | 'slide' | 'fixed' | 'drum' };
+  const units: U[] = [];
+  const fillSide = (a: number, b: number, k: 'pair' | 'slide', unit: number) => { const w = b - a, n = Math.floor(w / unit); if (n < 1) { if (w > 0.05) units.push({ a, b, k: 'fixed' }); return; } const rest = (w - n * unit) / 2; if (rest > 0.03) units.push({ a, b: a + rest, k: 'fixed' }); for (let i = 0; i < n; i++) units.push({ a: a + rest + i * unit, b: a + rest + (i + 1) * unit, k }); if (rest > 0.03) units.push({ a: b - rest, b, k: 'fixed' }); };
+  const R = Math.min(1.35, half - 0.1), drum = p.doorCfg === 'revolving' || p.doorCfg === 'mixed';
+  if (drum && R > 1.05) { fillSide(-half, -R - 0.09, 'pair', 1.9); units.push({ a: -R - 0.09, b: R + 0.09, k: 'drum' }); fillSide(R + 0.09, half, 'pair', 1.9); } else if (p.doorCfg === 'sliding') fillSide(-half, half, 'slide', id === 'slidingMulti' ? Math.min(half * 2, Math.max(2.9, (half * 2) / 2)) : Math.min(half * 2, 4.4)); else fillSide(-half, half, 'pair', 1.9);
+  const push = (kind: EntDoor['kind'], t: number, w: number, dir: 1 | -1, n = 0, r = 0) => { const [x, y, z] = D.p(t, 0, n); doors.push({ kind, t, w, dir, x, y, z, tx: f.tx, tz: f.tz, mat: p.doorMat, frame: fr, r }); };
+  const fixed = (a: number, b: number, n = 0) => { D.box('skirt', a, b, -0.005, 0.16, n - 0.05, n + 0.05); D.box(fr, a, b, 0.16, 0.2, n - 0.035, n + 0.035); D.box('entGlass', a + 0.02, b - 0.02, 0.19, HEAD, n - 0.012, n + 0.012, 1, 0, 'pane'); block(a, b, line.dn + n - 0.06, line.dn + n + 0.06); };
   for (const u of units) {
-    if (u.k === 'drum') revolving(ctx, f, r);
-    else if (u.k === 'fixed') fixed(f, u.a, u.b);
-    else if (u.k === 'leaf') leaf(f, u.a + 0.035, u.b - 0.035, u.b - 0.13);
-    else {
-      const c = (u.a + u.b) / 2;
-      leaf(f, u.a + 0.035, c - 0.004, c - 0.1);
-      leaf(f, c + 0.004, u.b - 0.035, c + 0.1);
+    const w = u.b - u.a, c = (u.a + u.b) / 2;
+    if (u.k === 'fixed') fixed(u.a, u.b);
+    else if (u.k === 'pair') { push('swing', u.a + 0.035, w / 2 - 0.04, 1); push('swing', u.b - 0.035, w / 2 - 0.04, -1); } else if (u.k === 'slide') { const q = w / 4; fixed(u.a, u.a + q, -0.05); fixed(u.b - q, u.b, -0.05); push('slide', c, q + 0.02, -1, 0.02); push('slide', c, q + 0.02, 1, 0.02); D.box(fr, u.a, u.b, HEAD - 0.02, HEAD + 0.17, -0.1, 0.13); } else {
+      push('revolve', 0, R, 1, 0, R);
+      const K = 12, hh = 0.92, clear = 2.24, A = (a: number, q: number, y: number): V3 => [Math.cos(a) * q, y, Math.sin(a) * q];
+      const ring = (q: number): Pt[] => Array.from({ length: 40 }, (_, i) => { const a = -(i / 40) * Math.PI * 2 + Math.PI / 2; return D.xz(Math.cos(a) * q, Math.sin(a) * q); });
+      ctx.prism(fr, ring(R + 0.06), D.y + clear, ring(R + 0.06), D.y + HEAD + 0.17, 'both'); ctx.prism(metal, ring(R + 0.068), D.y + clear + 0.03, ring(R + 0.068), D.y + clear + 0.06, 'none');
+      D.post('mat', 0, 0, -0.01, 0.014, (R - 0.05) * 2);
+      for (const sd of [0, Math.PI]) { for (let i = 0; i < K; i++) { const a = sd - hh + (2 * hh * i) / K, b = sd - hh + (2 * hh * (i + 1)) / K; D.quad('curveGlass', A(b, R, 0.09), A(a, R, 0.09), A(a, R, clear), A(b, R, clear), 1); D.quad('curveGlass', A(a, R - 0.02, 0.09), A(b, R - 0.02, 0.09), A(b, R - 0.02, clear), A(a, R - 0.02, clear), 1); D.quad(fr, A(b, R + 0.03, 0), A(a, R + 0.03, 0), A(a, R + 0.03, 0.1), A(b, R + 0.03, 0.1)); D.quad(fr, A(a, R - 0.04, 0), A(b, R - 0.04, 0), A(b, R - 0.04, 0.1), A(a, R - 0.04, 0.1)); D.quad(fr, A(b, R + 0.03, 0.1), A(a, R + 0.03, 0.1), A(a, R - 0.04, 0.1), A(b, R - 0.04, 0.1)); const [x, z] = D.xz(Math.cos((a + b) / 2) * R, Math.sin((a + b) / 2) * R); solids.push(obb(x, z, rot, 0.09, 0.09, 0, 3)); } for (const e of [-hh, hh]) D.post(fr, Math.cos(sd + e) * R, Math.sin(sd + e) * R, 0, clear, 0.075); }
     }
-    if (u.k === 'pair' || u.k === 'leaf') f.box('steel', u.a, u.b, -0.005, 0.012, -0.075, 0.075);
+    if (u.k === 'pair') D.box('steel', u.a, u.b, -0.005, 0.012, -0.075, 0.075);
   }
-  // posts between units, head beam and glazed overpanel up to the soffit
-  const cuts = [-half, ...units.slice(1).map((u) => u.a), half];
-  for (const t of cuts) f.box('frame', t - 0.034, t + 0.034, 0, hs, -0.1, 0.07);
-  f.box('frame', -half, half, HEAD, HEAD + 0.13, -0.085, 0.055);
-  f.box('frame', -half, half, hs - 0.09, hs, -0.085, 0.055);
-  for (let i = 0; i + 1 < cuts.length; i++) {
-    if (cuts[i + 1] - cuts[i] < 0.12) continue;
-    f.box('lobbyGlass', cuts[i] + 0.02, cuts[i + 1] - 0.02, HEAD + 0.12, hs - 0.075, -0.035, 0, 1, 0, 'pane');
+  const frameless = id === 'frameless', cuts = [-half, ...units.slice(1).map((u) => u.a), half];
+  if (!frameless) for (const t of cuts) D.box(fr, t - 0.036, t + 0.036, 0, hs, -0.1, 0.07); else for (const t of cuts) D.box('entGlass', t - 0.01, t + 0.01, 0, hs, -0.32, 0, 1, 0, 'pane');
+  D.box(fr, -half, half, HEAD, HEAD + (frameless ? 0.05 : 0.13), -0.085, 0.055);
+  if (!frameless) D.box(fr, -half, half, hs - 0.09, hs, -0.085, 0.055);
+  const rows = hs - HEAD > 3.2 ? 2 : 1;
+  for (let i = 0; i + 1 < cuts.length; i++) { if (cuts[i + 1] - cuts[i] < 0.12) continue; for (let r = 0; r < rows; r++) { const y0 = HEAD + 0.12 + ((hs - HEAD - 0.19) * r) / rows, y1 = HEAD + 0.12 + ((hs - HEAD - 0.19) * (r + 1)) / rows; D.box('entGlass', cuts[i] + 0.02, cuts[i + 1] - 0.02, y0, y1 - 0.02, -0.03, 0, 1, 0, 'pane'); if (r) D.box(fr, cuts[i], cuts[i + 1], y0 - 0.05, y0 + 0.02, -0.06, 0.04); } }
+  D.box('steel', -half + 0.25, half - 0.25, -0.01, 0.004, 0.25, 1.9); D.box('mat', -half + 0.29, half - 0.29, -0.01, 0.009, 0.29, 1.86);
+  for (const e of [-1, 1]) block(e * half, e * (E.ew / 2), line.dn - 0.12, line.dn + 0.12);
+
+  // ---- portal ------------------------------------------------------------------------------------------------------------
+  const off = s.maxOut + 0.06, exo = p.structure !== 'none', W = clamp(p.entW, E.ew + 1.1, E.lw - 0.3) / 2, H = exo ? Math.min(p.entH, hs + 0.5) : p.entH, tall = H > hs + 0.6;
+  const nB = tall ? off : 0.02;
+  /** Frame of two jambs and a head standing in front of the facade. */
+  const portal = (mat: string, w: number, h: number, j: number, hd: number, n0: number, n1: number) => { for (const e of [-1, 1]) box(mat, Math.min(e * w, e * (w - j)), Math.max(e * w, e * (w - j)), 0, h, n0, n1, true); box(mat, -w + j, w - j, h - hd, h, n0, n1); };
+  const strip = (t0: number, t1: number, y0: number, y1: number, n0: number, n1: number) => { if (p.entLight !== 'off') f.box('stripGlow', t0, t1, y0, y1, n0, n1); };
+  const glowPortal = (w: number, h: number, n: number) => { if (p.entLight === 'strips' || p.entLight === 'glow') { for (const e of [-1, 1]) strip(e * w - 0.02, e * w + 0.02, 0.05, h, n - 0.03, n); strip(-w, w, h - 0.02, h + 0.02, n - 0.03, n); } };
+  /** Solid returns that line a recessed bay between the portal and the glass line. */
+  const lining = (mat: string, w: number, h: number, n1: number) => { for (const e of [-1, 1]) box(mat, Math.min(e * w, e * (w + 0.22)), Math.max(e * w, e * (w + 0.22)), 0, h, line.dn + 0.08, n1, true); };
+  const ew = E.ew / 2;
+  switch (id) {
+    case 'glassLobby': portal(fr, ew + 0.5, Math.min(H, hs), 0.22, 0.3, -0.35, 0.55); glowPortal(ew + 0.26, Math.min(H, hs) - 0.32, 0.54); for (const t of [-0.66, -0.33, 0, 0.33, 0.66]) f.box('entGlass', t * ew * 1.2 - 0.012, t * ew * 1.2 + 0.012, HEAD + 0.3, hs - 0.1, line.dn, line.dn + 0.5, 1, 0, 'pane'); break;
+    case 'stoneLuxury': lining('entStone', ew, hs, 0.05); portal(stone, W, H, W - ew - 0.02, H - Math.min(H - 0.9, hs - 0.5), nB, nB + 0.7); portal('deco', ew + 0.12, Math.min(H - 0.8, hs - 0.45), 0.1, 0.1, nB - 0.1, nB + 0.76); for (const e of [-1, 1]) { const t = e * (ew + (W - ew) / 2); lantern(f, t, nB + 0.7); f.box('stone', t - (W - ew) / 2 - 0.05, t + (W - ew) / 2 + 0.05, 0, 0.35, nB + 0.02, nB + 0.78); } f.box('entStone', -W - 0.12, W + 0.12, H, H + 0.22, nB - 0.02, nB + 0.86); break;
+    case 'doubleHeight': portal(fr, W, H, 0.45, 0.5, nB, nB + 0.95); glowPortal(W - 0.47, H - 0.52, nB + 0.93); if (tall) { const k = Math.round((2 * W - 1) / 1.6); for (let i = 1; i < k; i++) f.box(fr, -W + 0.45 + ((2 * W - 0.9) * i) / k - 0.03, -W + 0.45 + ((2 * W - 0.9) * i) / k + 0.03, hs + 0.2, H - 0.5, nB, nB + 0.5); } break;
+    case 'recessed': lining('woodD', ew, hs, 0.1); f.box('woodD', -ew, ew, Math.min(H, hs) - 0.1, Math.min(H, hs) - 0.02, line.dn + 0.1, 0.06); portal(fr, ew + 0.3, Math.min(H, hs) + 0.06, 0.12, 0.14, -0.1, 0.32); for (const e of [-1, 1]) strip(e * (ew - 0.012) - 0.012, e * (ew - 0.012) + 0.012, 0.1, H - 0.2, line.dn + 0.5, line.dn + 0.56); strip(-ew + 0.2, ew - 0.2, Math.min(H, hs) - 0.115, Math.min(H, hs) - 0.1, -0.6, -0.54); break;
+    case 'cantilever': portal(fr, ew + 0.28, Math.min(H, hs), 0.14, 0.18, -0.4, 0.2); break;
+    case 'curvedGlass': { const Rg = Math.max(ew + 0.5, 3.2), K = 18, a0 = 1.05; const at = (a: number, y: number, q = Rg): V3 => [Math.sin(a) * q, y, Math.cos(a) * q - Rg + 2.6]; for (let i = 0; i < K; i++) { const a = -1.25 + (2.5 * i) / K, b = -1.25 + (2.5 * (i + 1)) / K; if (Math.abs((a + b) / 2) < 0.42) { f.quad('curveGlass', at(a, HEAD + 0.35), at(b, HEAD + 0.35), at(b, hs - 0.05), at(a, hs - 0.05), 1); f.quad('curveGlass', at(b, HEAD + 0.35), at(a, HEAD + 0.35), at(a, hs - 0.05), at(b, hs - 0.05), 1); continue; } f.quad('curveGlass', at(a, 0.1), at(b, 0.1), at(b, hs - 0.05), at(a, hs - 0.05), 1); f.quad('curveGlass', at(b, 0.1), at(a, 0.1), at(a, hs - 0.05), at(b, hs - 0.05), 1); f.rod(fr, at(a, 0), at(a, hs), 0.05); const [x, , z] = f.p(...at((a + b) / 2, 0)); solids.push(obb(x, z, rot + (a + b) / 2, (Rg * 2.5) / K / 2, 0.06, 0, 3)); } for (const y of [0.05, HEAD + 0.3, hs - 0.02]) for (let i = 0; i < K; i++) { const a = -1.25 + (2.5 * i) / K, b = -1.25 + (2.5 * (i + 1)) / K; if (y < 1 && Math.abs((a + b) / 2) < 0.42) continue; f.rod(fr, at(a, y), at(b, y), 0.09); } for (const e of [-0.42, 0.42]) f.rod(fr, at(e, 0), at(e, hs), 0.09); void a0; const out: Pt[] = []; for (let i = 0; i <= K; i++) { const q = at(-1.25 + (2.5 * i) / K, 0, Rg + 0.25); out.push(f.xz(q[0], q[2])); } ctx.prism('canopy', out, f.y + hs - 0.02, out, f.y + hs + 0.2, 'both'); break; }
+    case 'steelFrame': portal('steel', W, Math.max(H, hs + 0.2), 0.42, 0.42, nB, nB + 1.15); portal('trim', W - 0.42, Math.max(H, hs + 0.2) - 0.42, 0.05, 0.05, nB + 0.05, nB + 1.1); glowPortal(W - 0.45, Math.max(H, hs + 0.2) - 0.46, nB + 1.1); break;
+    case 'decoPortal': { lining('entStone', ew, hs, 0.05); for (let i = 0; i < 4; i++) { const w = W - i * 0.42, h = H - (3 - i) * 0.55 - i * 0.2; portal(i % 2 ? 'deco' : stone, w, Math.max(hs - 0.4, h - i * 0.35), i === 3 ? Math.max(0.25, w - ew) : 0.44, i === 3 ? 0.6 : 0.44, nB, nB + 0.95 - i * 0.2); } const top = H; if (!exo) { for (let i = -5; i <= 5; i++) { const h = 1.9 - Math.abs(i) * 0.27; f.box('deco', i * 0.34 - 0.1, i * 0.34 + 0.1, top - 0.6, top - 0.6 + h, nB + 0.35, nB + 0.72 - Math.abs(i) * 0.04); } } for (const e of [-1, 1]) { lantern(f, e * (W - 0.24), nB + 0.95); for (let i = 0; i < 5; i++) f.box('deco', e * (W - 0.24) - 0.16 + i * 0.08 - 0.018, e * (W - 0.24) - 0.16 + i * 0.08 + 0.018, 0.9, H - 2.6, nB + 0.95, nB + 0.99); } break; }
+    case 'brutalPortal': { lining('concrete', ew, hs, 0); const h = Math.min(H, hs + 0.4); for (const e of [-1, 1]) { const a = e * W, b = e * (W - 0.7); for (let i = 0; i < 1; i++) { const lo: Pt[] = [f.xz(Math.min(a, b), nB + 2.4), f.xz(Math.max(a, b), nB + 2.4), f.xz(Math.max(a, b), nB), f.xz(Math.min(a, b), nB)], hi: Pt[] = [f.xz(Math.min(a, b), nB + 1.2), f.xz(Math.max(a, b), nB + 1.2), f.xz(Math.max(a, b), nB), f.xz(Math.min(a, b), nB)]; ctx.prism('concrete', lo, f.y, hi, f.y + h + 0.6, 'top', 4); block(a, b, nB, nB + 2.3); } } f.box('concrete', -W + 0.7, W - 0.7, h - 1.15, h, nB, nB + 1.3, 4); break; }
+    case 'techPortal': { const h = Math.min(H, hs); portal('frBlack', ew + 0.85, h, 0.2, 0.2, -0.6, 1.5); for (let i = 0; i < 3; i++) { const n = -0.3 + i * 0.7; portal('steel', ew + 0.62, h - 0.24, 0.09, 0.09, n, n + 0.12); glowPortal(ew + 0.52, h - 0.35, n + 0.12); } break; }
+    case 'grandColumns': { const h = Math.max(hs + 0.35, Math.min(H, 13)); f.box(stone, -W - 0.3, W + 0.3, h, h + 1.35, nB, E.cd + 0.05); f.box(stone, -W - 0.5, W + 0.5, h + 1.35, h + 1.6, nB - 0.02, E.cd + 0.28); f.box('entStone', -W - 0.36, W + 0.36, h + 0.42, h + 0.5, nB, E.cd + 0.1); const n = Math.round((2 * W + 0.6) / 0.42); if (det > 0.3) for (let i = 0; i < n; i++) f.box(stone, -W - 0.3 + i * 0.42 + 0.06, -W - 0.3 + i * 0.42 + 0.26, h + 1.12, h + 1.32, E.cd + 0.05, E.cd + 0.2); lining('entStone', ew, hs, 0); break; }
+    case 'frameless': for (const e of [-1, 1]) f.box('entGlass', e * ew - 0.012, e * ew + 0.012, 0, hs, line.dn, line.dn + 1.1, 1, 0, 'pane'); break;
+    case 'revolvingDrum': portal(fr, ew + 0.3, Math.min(H, hs), 0.16, 0.2, -0.5, 0.2); break;
+    case 'slidingMulti': portal(fr, ew + 0.4, Math.min(H, hs), 0.2, 0.24, -0.5, 0.4); glowPortal(ew + 0.2, Math.min(H, hs) - 0.26, 0.38); break;
+    case 'symmetric': { lining('entStone', ew, hs, 0); for (const e of [-1, 1]) { const t = e * (W - 0.55); box(stone, t - 0.62, t + 0.62, 0, H, nB, nB + 1.15, true); f.box('entStone', t - 0.7, t + 0.7, 0, 0.6, nB, nB + 1.23); f.box('deco', t - 0.7, t + 0.7, H - 0.35, H - 0.22, nB, nB + 1.22); f.box(stone, t - 0.5, t + 0.5, H, H + 0.5, nB + 0.1, nB + 1.05); lantern(f, t, nB + 1.15); } f.box(stone, -W + 0.07, W - 0.07, hs - 0.1, hs + 0.9, nB, nB + 0.7); const k = Math.round((2 * W - 2.6) / 0.3); if (tall) for (let i = 0; i <= k; i++) f.box('deco', -W + 1.3 + ((2 * W - 2.6) * i) / k - 0.022, -W + 1.3 + ((2 * W - 2.6) * i) / k + 0.022, hs + 0.9, H - 0.5, nB, nB + 0.2); if (tall) f.box('deco', -W + 1.2, W - 1.2, H - 0.55, H - 0.4, nB, nB + 0.3); break; }
+    case 'asymmetric': box('entStone', -W - 0.1, -W + 0.75, 0, Math.max(H, hs + 0.2) + 1.4, nB, nB + 3.1, true); f.box('woodD', -W + 0.75, W, Math.min(H, hs) - 0.14, Math.min(H, hs) - 0.05, line.dn + 0.1, nB + 0.2); box(fr, W - 0.14, W, 0, Math.min(H, hs), -0.4, nB + 0.5, true); strip(-W + 0.752, -W + 0.772, 0.2, H, nB + 1.5, nB + 1.56); strip(-W + 0.752, -W + 0.772, 0.2, H, nB + 2.4, nB + 2.46); break;
+    case 'atrium': { const n1 = line.dn + 0.12, h = Math.max(hs, Math.min(H, hs + 0.2)); for (const e of [-1, 1]) { for (let k = 0; k < 3; k++) f.box(fr, e * (ew + 0.12) - 0.05, e * (ew + 0.12) + 0.05, 0, h, -line.rg + k * ((n1 + line.rg) / 2) - 0.06, -line.rg + k * ((n1 + line.rg) / 2) + 0.06); } if (!exo) { const top = Math.max(H, hs + 1.5), k = Math.round((2 * W) / 1.5); for (let i = 0; i <= k; i++) { const t = -W + (2 * W * i) / k; f.rod(fr, [t, hs - 0.1, n1 + 0.5], [t, top, nB + 0.1], 0.1); if (i < k) f.quad('curveGlass', [t, hs - 0.05, n1 + 0.52], [t + (2 * W) / k, hs - 0.05, n1 + 0.52], [t + (2 * W) / k, top, nB + 0.12], [t, top, nB + 0.12], 1); } for (let j = 0; j < 4; j++) { const q = j / 3; f.rod(fr, [-W, hs - 0.1 + (top - hs + 0.1) * q, n1 + 0.5 + (nB - n1 - 0.4) * q], [W, hs - 0.1 + (top - hs + 0.1) * q, n1 + 0.5 + (nB - n1 - 0.4) * q], 0.07); } } f.box(fr, -W, W, hs - 0.18, hs + 0.02, 0.02, n1 + 0.55); break; }
+    case 'podiumSteps': portal(fr, W, Math.min(H, hs), 0.3, 0.42, -0.3, 0.7); glowPortal(W - 0.32, Math.min(H, hs) - 0.44, 0.68); for (const e of [-1, 1]) { box('plinth', e * (E.lw / 2) - 0.5, e * (E.lw / 2) + 0.1, -0.45, 0.6, 1.2, E.ld + 0.6, true); } break;
+    case 'sculptural': { const h = Math.max(H, hs + 0.3), K = 34, L = 6; const P = (u: number, k: number): V3 => { const a = Math.PI * u, w = W + 0.25 * k, y = Math.pow(Math.max(0, Math.sin(a)), 0.62) * (h + 0.2 * k), n = nB + k * 0.62 + Math.sin(a * 2 + 0.6) * 0.5 * (k / L) + (k / L) * 1.5 * Math.sin(a); return [-Math.cos(a) * w, y, n]; }; for (let i = 0; i < K; i++) for (let k = 0; k < L; k++) { const A = P(i / K, k), B = P((i + 1) / K, k), C = P((i + 1) / K, k + 1), G = P(i / K, k + 1); f.quad('entShell', B, A, G, C); const q = (v: V3): V3 => [v[0] * 0.955, v[1] - 0.12, v[2]]; f.quad('entShell', q(A), q(B), q(C), q(G)); if (k === L - 1) f.quad('entShell', G, q(G), q(C), C); if (k === 0) f.quad('entShell', q(A), A, B, q(B)); } for (const e of [-1, 1]) block(e * (W + 1.55), e * (W - 0.35), nB, nB + L * 0.62); glowPortal(ew + 0.1, HEAD + 0.6, line.dn + 0.2); break; }
+    case 'hotel': { lining('entStone', ew, hs, 0); portal('deco', ew + 0.18, Math.min(H, hs) - 0.3, 0.14, 0.2, -0.1, 0.25); for (const e of [-1, 1]) lantern(f, e * (ew + 0.75), 0.05 + (s.masonry ? 0.2 : 0)); f.box('runner', -1.15, 1.15, 0, 0.012, line.dn + 2, E.ld - 0.15); for (let i = 0; i < 4; i++) for (const e of [-1, 1]) { const n = 1.6 + i * ((E.ld - 2.2) / 3); f.post('deco', e * 1.35, n, 0, 0.03, 0.3); f.post('deco', e * 1.35, n, 0.03, 0.95, 0.045, 'tube'); f.post('deco', e * 1.35, n, 0.93, 1.02, 0.09, 'dome'); if (i) for (let q = 0; q < 6; q++) { const a = q / 6, b = (q + 1) / 6, sag = (x: number) => 0.88 - 0.2 * 4 * x * (1 - x), nn = (x: number) => n - ((E.ld - 2.2) / 3) * (1 - x); f.rod('runner', [e * 1.35, sag(a), nn(a)], [e * 1.35, sag(b), nn(b)], 0.032); } } break; }
   }
-  // recessed mat well in front of the doors
-  f.box('steel', -half + 0.25, half - 0.25, -0.01, 0.004, 0.18, recess - 0.2);
-  f.box('mat', -half + 0.29, half - 0.29, -0.01, 0.008, 0.22, recess - 0.24);
+
+  canopy(ctx, f, m, p, s, hs, metal, fr, W, block);
+  return { doors, solids };
 }
 
-/** Canopy slab on posts that stand on the landing, tied back to the lobby structure and to the fascia. */
-export function buildCanopy(ctx: Ctx, f: Frame, m: Massing, s: FacadeSpec, hs: number, rg: number) {
-  ctx.floor = 0; ctx.lit = 0;
-  const E = m.entrance, hw = E.cw / 2, cd = E.cd;
-  const heavy = s.style === 'brutalist', deco = s.style === 'artdeco', stone = s.style === 'postmodern';
-  const T = heavy ? 0.55 : deco ? 0.46 : 0.3;
-  const yc = clamp(hs * 0.52, 3.05, 4.1);
-  const n0 = 0.24;
-  const yt = yc + T;
-  const metal = deco ? 'deco' : heavy ? 'concrete' : 'canopy';
-  // neck between the columns, back to the glass line
-  const clearW = s.masonry ? E.bayW - (2 * m.r0 + 0.5) - 0.12 : E.bayW - 2 * m.r0 - 0.5;
-  const nw = Math.min(hw, Math.max(1.2, clearW / 2));
-  if (heavy) {
-    f.box('concrete', -hw, hw, yc, yt, n0, cd, 4, 0.5);
-    f.box('concrete', -nw, nw, yc + 0.05, yt - 0.03, -rg + 0.06, n0);
-    f.box('coping', -hw - 0.02, hw + 0.02, yt, yt + 0.035, n0 - 0.0, cd + 0.02);
-  } else {
-    const b = 0.1;
-    f.box(metal, -hw, hw, yc, yt, cd - b, cd, 0, 0.6);
-    f.box(metal, -hw, hw, yc, yt, n0, n0 + b);
-    f.box(metal, -hw, -hw + b, yc, yt, n0 + b, cd - b, 0, 0.6);
-    f.box(metal, hw - b, hw, yc, yt, n0 + b, cd - b, 0, 0.6);
-    f.box('soffit', -hw + b, hw - b, yc + 0.045, yc + 0.075, n0 + b, cd - b);
-    f.box('coping', -hw + b, hw - b, yt - 0.06, yt - 0.02, n0 + b, cd - b);
-    // cross beams carry the soffit
-    f.box('soffit', -nw, nw, yc + 0.05, yc + 0.09, -rg + 0.06, n0);
-    f.box(metal, -nw, nw, yc + 0.09, yt - 0.03, -rg + 0.06, n0);
-    if (deco || stone) {
-      f.box(metal, -hw - 0.05, hw + 0.05, yt - 0.1, yt + 0.05, n0, cd + 0.05, 0, 0.6);
-      f.box(metal, -hw - 0.03, hw + 0.03, yc + 0.05, yc + 0.11, n0 + 0.02, cd + 0.03, 0, 0.6);
-      const k = Math.round((2 * hw) / 0.34);
-      if (deco) for (let i = 0; i <= k; i++) { const t = -hw + 0.06 + ((2 * hw - 0.12) * i) / k; f.box(metal, t - 0.045, t + 0.045, yc + 0.11, yt - 0.1, cd, cd + 0.035); }
-    } else {
-      f.box('trim', -hw - 0.006, hw + 0.006, yc + 0.03, yc + 0.055, cd - 0.02, cd + 0.007);
-    }
+function lantern(f: Frame, t: number, n: number) {
+  f.box('deco', t - 0.13, t + 0.13, 2.3, 2.36, n, n + 0.24); f.box('deco', t - 0.13, t + 0.13, 3.3, 3.38, n, n + 0.24); f.box('lampGlow', t - 0.085, t + 0.085, 2.36, 3.3, n + 0.04, n + 0.2);
+  for (const e of [-1, 1]) for (const q of [0.02, 0.21]) f.box('deco', t + e * 0.115 - 0.012, t + e * 0.115 + 0.012, 2.36, 3.3, n + q, n + q + 0.022); f.box('deco', t - 0.05, t + 0.05, 3.38, 3.6, n, n + 0.12);
+}
+
+/** Canopy and the columns that carry it. */
+function canopy(ctx: Ctx, f: Frame, m: Massing, p: Params, s: FacadeSpec, hs: number, metal: string, fr: string, W: number, block: (t0: number, t1: number, n0: number, n1: number) => void) {
+  const E = m.entrance, hw = E.cw / 2, cd = E.cd, id = p.canopy, grand = p.columns === 'grand';
+  const yc = clamp(hs * 0.62, 3.2, 4.6), n0 = p.entrance === 'atrium' ? 1.3 : p.entrance === 'curvedGlass' ? 2.7 : p.entrance === 'steelFrame' || p.entrance === 'doubleHeight' ? 0.3 : 0.24;
+  const lampsAt = (y: number, wood: boolean) => { if (p.entLight === 'off') return; const c = Math.max(2, Math.round(E.cw / 1.7)), r = Math.max(1, Math.round((cd - n0) / 1.7)); if (p.entLight === 'strips') { for (let j = 0; j < r; j++) f.box('stripGlow', -hw + 0.4, hw - 0.4, y - 0.012, y + 0.004, n0 + ((j + 0.5) * (cd - n0)) / r - 0.025, n0 + ((j + 0.5) * (cd - n0)) / r + 0.025); return; } for (let i = 0; i < c; i++) for (let j = 0; j < r; j++) { const t = -hw + ((i + 0.5) * E.cw) / c, n = n0 + ((j + 0.5) * (cd - n0)) / r; f.post(wood ? 'deco' : 'trim', t, n, y - 0.014, y + 0.01, 0.17); f.post('downlight', t, n, y - 0.02, y + 0.005, 0.125); } };
+  const rods = (yt: number, n: number) => { for (const t of [-hw * 0.62, hw * 0.62]) { f.rod('steel', [t, yt + 0.09, n], [t, hs + 0.42, s.spOut + 0.05], 0.036); f.box('steel', t - 0.022, t + 0.022, yt - 0.04, yt + 0.16, n - 0.07, n + 0.07); f.box('steel', t - 0.09, t + 0.09, hs + 0.3, hs + 0.56, s.spOut - 0.02, s.spOut + 0.016); } };
+  let under = yc;
+  if (!grand) switch (id) {
+    case 'slab': { const T = s.masonry ? 0.44 : 0.3; f.box(metal, -hw, hw, yc, yc + T, n0, cd); f.box('soffit', -hw + 0.1, hw - 0.1, yc - 0.012, yc + 0.02, n0 + 0.1, cd - 0.1); f.box('coping', -hw - 0.02, hw + 0.02, yc + T, yc + T + 0.03, n0, cd + 0.02); f.box('trim', -hw - 0.006, hw + 0.006, yc + 0.04, yc + 0.065, cd - 0.02, cd + 0.007); lampsAt(yc - 0.012, false); if (p.columns === 'none') rods(yc + T, cd * 0.7); break; }
+    case 'glass': { const k = Math.max(3, Math.round(E.cw / 1.5)); for (let i = 0; i <= k; i++) { const t = -hw + (E.cw * i) / k; const A: V3 = [t, yc + 0.05, n0], B: V3 = [t, yc + 0.05, cd - 0.05]; f.beam(fr, A, B, 0.035, 0.16); f.beam(fr, [t, yc + 0.02, cd - 0.05], [t, yc + 0.08, cd + 0.12], 0.035, 0.07); if (i < k) f.box('entGlass', t + 0.02, t + E.cw / k - 0.02, yc + 0.15, yc + 0.17, n0, cd + 0.1, 1); } for (const n of [n0 + 0.1, cd - 0.1]) f.rod(fr, [-hw, yc + 0.05, n], [hw, yc + 0.05, n], 0.06); if (p.entLight !== 'off') for (let i = 0; i < k; i++) f.box('stripGlow', -hw + (E.cw * i) / k + 0.3, -hw + (E.cw * (i + 1)) / k - 0.3, yc - 0.03, yc - 0.015, cd - 0.16, cd - 0.12); if (p.columns === 'none') rods(yc + 0.12, cd * 0.75); under = yc - 0.05; break; }
+    case 'wing': { const K = 14, Y = (n: number) => yc + 0.35 * Math.pow((n - n0) / (cd - n0), 1.7) * 2.2, th = (n: number) => 0.34 * (1 - (n - n0) / (cd - n0)) + 0.05; for (let i = 0; i < K; i++) { const a = n0 + ((cd - n0) * i) / K, b = n0 + ((cd - n0) * (i + 1)) / K; f.quad(metal, [-hw, Y(a) + th(a), a], [hw, Y(a) + th(a), a].slice() as V3, [hw, Y(b) + th(b), b], [-hw, Y(b) + th(b), b]); f.quad(metal, [hw, Y(b) + th(b), b], [hw, Y(a) + th(a), a], [hw, Y(a), a], [hw, Y(b), b]); f.quad(metal, [-hw, Y(a) + th(a), a], [-hw, Y(b) + th(b), b], [-hw, Y(b), b], [-hw, Y(a), a]); f.quad('woodD', [hw, Y(a), a], [-hw, Y(a), a], [-hw, Y(b), b], [hw, Y(b), b]); f.quad(metal, [-hw, Y(b) + th(b), b], [hw, Y(b) + th(b), b], [hw, Y(a) + th(a), a], [-hw, Y(a) + th(a), a]); } f.box(metal, -hw, hw, Y(cd) - 0.02, Y(cd) + th(cd) + 0.01, cd - 0.03, cd + 0.02); if (p.entLight !== 'off') for (const n of [0.35, 0.7]) { const q = n0 + (cd - n0) * n; f.box('stripGlow', -hw + 0.3, hw - 0.3, Y(q) - 0.022, Y(q) - 0.008, q - 0.02, q + 0.02); } under = yc + 0.1; if (p.columns === 'none') rods(yc + 0.6, cd * 0.8); break; }
+    case 'arch': { const K = 20, rise = 0.95; const P = (u: number, n: number, d = 0): V3 => [Math.cos(Math.PI * (1 - u)) * (hw + d), yc + Math.sin(Math.PI * u) * (rise + d), n]; for (let i = 0; i < K; i++) { const a = i / K, b = (i + 1) / K; f.quad('curveGlass', P(a, cd, 0.05), P(a, n0, 0.05), P(b, n0, 0.05), P(b, cd, 0.05), 1); for (const n of [n0 + 0.04, (n0 + cd) / 2, cd - 0.04]) f.rod(fr, P(a, n), P(b, n), 0.075); } for (let i = 0; i <= 6; i++) f.rod(fr, P(i / 6, n0), P(i / 6, cd), 0.045); for (const e of [-1, 1]) f.box(fr, e * hw - 0.06, e * hw + 0.06, yc - 0.12, yc + 0.06, n0, cd); if (p.entLight !== 'off') for (const e of [-1, 1]) f.box('stripGlow', e * (hw - 0.09) - 0.01, e * (hw - 0.09) + 0.01, yc - 0.06, yc, n0 + 0.1, cd - 0.1); under = yc - 0.1; if (p.columns === 'none') rods(yc + 0.1, cd * 0.85); break; }
+    case 'deep': { const T = 0.62, y = p.entrance === 'brutalPortal' ? Math.min(hs - 0.8, yc + 0.5) : yc + 0.25, conc = s.style === 'brutalist' || p.entrance === 'brutalPortal'; const b = conc ? 'concrete' : metal; f.box(b, -hw, hw, y, y + T, n0, cd); f.box('woodD', -hw + 0.12, hw - 0.12, y - 0.02, y + 0.02, n0 + 0.05, cd - 0.12); f.box('coping', -hw - 0.02, hw + 0.02, y + T, y + T + 0.035, n0, cd + 0.02); f.box('trim', -hw - 0.008, hw + 0.008, y + 0.08, y + 0.11, n0, cd + 0.008); const k = Math.round((2 * hw - 0.24) / 0.3); for (let i = 1; i < k; i++) f.box('plantDark', -hw + 0.12 + ((2 * hw - 0.24) * i) / k - 0.006, -hw + 0.12 + ((2 * hw - 0.24) * i) / k + 0.006, y - 0.0215, y - 0.018, n0 + 0.05, cd - 0.12); lampsAt(y - 0.022, true); under = y; if (p.columns === 'none') for (const e of [-1, 1]) f.box(b, e * hw * 0.55 - 0.18, e * hw * 0.55 + 0.18, y + 0.1, y + 0.5, -s.lobbyRecess + 0.2, n0); break; }
   }
-  // posts
-  const xs = [-(hw - 0.5), hw - 0.5];
-  if (E.cw > 11) xs.push(-(hw - 0.5) * 0.42, (hw - 0.5) * 0.42);
-  const np = cd - 0.52;
-  for (const t of xs) {
-    if (heavy) {
-      f.box('concrete', t - 0.16, t + 0.16, 0, yc + 0.02, np - 0.42, np + 0.3, 4, 0.5);
-      f.box('skirt', t - 0.19, t + 0.19, -0.01, 0.12, np - 0.45, np + 0.33);
-    } else if (stone || deco) {
-      f.box('stone', t - 0.24, t + 0.24, 0, yc + 0.02, np - 0.24, np + 0.24, 4, 0.5);
-      f.box('skirt', t - 0.29, t + 0.29, -0.01, 0.34, np - 0.29, np + 0.29);
-      f.box('stone', t - 0.28, t + 0.28, yc - 0.26, yc - 0.04, np - 0.28, np + 0.28, 2, 0.5);
-    } else {
-      f.post('steel', t, np, 0.02, yc + 0.06, 0.18);
-      f.box('steel', t - 0.2, t + 0.2, -0.005, 0.024, np - 0.2, np + 0.2);
-      for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) f.post('trim', t + a * 0.15, np + b * 0.15, 0.02, 0.052, 0.034, 'tube');
-      f.box('steel', t - 0.13, t + 0.13, yc + 0.02, yc + 0.05, np - 0.13, np + 0.13);
-    }
-  }
-  // tension rods up to the fascia
-  if (!heavy) {
-    for (const t of [-hw * 0.62, hw * 0.62]) {
-      const a: V3 = [t, yt + 0.09, cd * 0.62], b: V3 = [t, hs + 0.42, s.spOut + 0.05];
-      f.rod('steel', a, b, 0.036);
-      f.box('steel', t - 0.022, t + 0.022, yt - 0.04, yt + 0.16, cd * 0.62 - 0.07, cd * 0.62 + 0.07);
-      f.box('steel', t - 0.022, t + 0.022, hs + 0.34, hs + 0.52, s.spOut - 0.02, s.spOut + 0.1);
-      f.box('steel', t - 0.09, t + 0.09, hs + 0.3, hs + 0.56, s.spOut - 0.02, s.spOut + 0.016);
-    }
-  }
-  // downlights
-  const cols = Math.max(2, Math.round(E.cw / 2.1)), rows = Math.max(1, Math.round((cd - n0) / 2));
-  const yl = heavy ? yc : yc + 0.045;
-  for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-    const t = -hw + ((i + 0.5) * E.cw) / cols, n = n0 + 0.1 + ((j + 0.5) * (cd - n0 - 0.2)) / rows;
-    f.post('trim', t, n, yl - 0.014, yl + 0.01, 0.19);
-    f.post('downlight', t, n, yl - 0.02, yl + 0.005, 0.14);
+  void ctx;
+  // columns
+  const np = cd - 0.6, col = (t: number, n: number, d: number, h: number, mat: string) => { f.post(mat, t, n, 0.02, h, d); f.post('steel', t, n, 0, 0.03, d + 0.16); block(t - d / 2, t + d / 2, n - d / 2, n + d / 2); };
+  const wide = Math.max(hw - 0.55, W - 0.3);
+  switch (p.columns) {
+    case 'pair': for (const e of [-1, 1]) { if (s.masonry || p.entrance === 'symmetric' || p.entrance === 'hotel') { const t = e * (hw - 0.6); f.box('entStone', t - 0.32, t + 0.32, 0, 0.5, np - 0.32, np + 0.32); f.box('entStone', t - 0.25, t + 0.25, 0.5, under + 0.02, np - 0.25, np + 0.25); f.box('deco', t - 0.29, t + 0.29, under - 0.22, under - 0.08, np - 0.29, np + 0.29); block(t - 0.32, t + 0.32, np - 0.32, np + 0.32); } else col(e * (hw - 0.55), np, 0.24, under + 0.04, fr); } break;
+    case 'row': { const n = Math.max(4, Math.round(E.cw / 2.9)); for (let i = 0; i < n; i++) { const t = -wide + (2 * wide * i) / (n - 1); if (Math.abs(t) < 0.9) continue; col(t, np, 0.2, under + 0.04, fr); } break; }
+    case 'vee': for (const e of [-1, 1]) { const t = e * (hw - 1.1); for (const q of [-1, 1]) { f.rod('steel', [t, 0.05, np], [t + q * 0.95, under + 0.25, np], 0.17); } f.post('steel', t, np, 0, 0.12, 0.5); block(t - 0.3, t + 0.3, np - 0.3, np + 0.3); } break;
+    case 'blade': for (const e of p.entrance === 'asymmetric' ? [1] : [-1, 1]) { const t = e * (hw - 0.5); f.box(s.style === 'brutalist' ? 'concrete' : 'entStone', t - 0.13, t + 0.13, 0, under + 0.03, np - 1.1, np + 0.35); block(t - 0.13, t + 0.13, np - 1.1, np + 0.35); } break;
+    case 'grand': { const h = Math.max(hs + 0.35, Math.min(p.entH, 13)), n = W > 6 ? 6 : 4, d = clamp(h * 0.105, 0.6, 1.05), nn = cd - 0.65; for (let i = 0; i < n; i++) { const t = -W + 0.35 + ((2 * W - 0.7) * i) / (n - 1), g = f.sub(t, 0, nn); g.box('entStone', -d * 0.72, d * 0.72, 0, 0.22, -d * 0.72, d * 0.72); g.post('entStone', 0, 0, 0.22, 0.36, d * 1.3); g.post('entStone', 0, 0, 0.36, 0.5, d * 1.16); g.post('entStone', 0, 0, 0.5, h - 0.42, d * 0.96); for (let q = 0; q < 20; q++) { const a = (q / 20) * Math.PI * 2; g.post('entStone', Math.cos(a) * d * 0.455, Math.sin(a) * d * 0.455, 0.55, h - 0.5, d * 0.105, 'tube'); } g.post('entStone', 0, 0, h - 0.46, h - 0.36, d * 1.1); g.box('entStone', -d * 0.68, d * 0.68, h - 0.2, h, -d * 0.68, d * 0.68); g.post('entStone', 0, 0, h - 0.36, h - 0.2, d * 1.24); block(t - d * 0.6, t + d * 0.6, nn - d * 0.6, nn + d * 0.6); if (p.entLight !== 'off') { g.post('trim', 0, d * 0.95, 0, 0.03, 0.2); g.post('downlight', 0, d * 0.95, 0.02, 0.036, 0.15); } } break; }
   }
 }

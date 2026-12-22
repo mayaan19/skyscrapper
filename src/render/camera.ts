@@ -68,18 +68,12 @@ export function shotFor(id: CameraId, t: Tower, floor: number, aspect: number): 
       return { pos: orbit(0.6, d, tip * 0.2 + 6), target: V(0, tip * 0.475, 0), fov, walk: false };
     }
     case 'street': {
-      const z = Math.min(S.half - 1.6, 200);
-      const n = E.nz > 0.7 ? z - E.z : Math.min(42, S.half - 16);
-      return { pos: at(n, 15, 1.7), target: at(-6, -2, Math.min(H * 0.34, 74)), fov: 64, walk: false };
+      return { pos: at(Math.min(46, S.half + 14), 17, 1.7), target: at(-6, -2, Math.min(H * 0.34, 74)), fov: 64, walk: false };
     }
-    case 'plaza':
-      return { pos: at(E.ld + 19, 11.5, 1.7), target: at(0, -0.5, 6.4), fov: 54, walk: false };
+    case 'approach':
+      return { pos: at(E.ld + 17, 10.5, 1.75), target: at(0, -0.4, 5.6), fov: 56, walk: false };
     case 'entrance':
       return { pos: at(E.ld + 5.4, -3.1, 1.68), target: at(-2, 0.7, 2.35), fov: 56, walk: false };
-    case 'base': {
-      const s = E.ramp.mode === 'side' ? E.ramp.sgn : 1;
-      return { pos: at(E.ld + 5.6, s * (E.lw / 2 + 8.2), 1.55), target: at(0.6, s * (E.lw / 2 + 0.2), 0.95), fov: 44, walk: false };
-    }
     case 'aerial': {
       const d = tip * 0.72 + 62;
       return { pos: orbit(0.66, d, tip * 1.16 + 22), target: V(0, tip * 0.45, 0), fov: 40, walk: false };
@@ -105,7 +99,7 @@ export function shotFor(id: CameraId, t: Tower, floor: number, aspect: number): 
       const y = H + 2 + r * 0.72 + (tip - H > 20 ? 4 : (tip - H) * 0.4);
       return { pos: V(m.pivot[0] + Math.sin(face + 0.62) * (r * 1.35 + 5), y, m.pivot[1] + Math.cos(face + 0.62) * (r * 1.35 + 5)), target: V(m.pivot[0], H + 1.6, m.pivot[1]), fov: 50, walk: false };
     }
-    case 'inside':
+    default:
       return insideShot(t, floor);
   }
 }

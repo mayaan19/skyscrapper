@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { INTERIOR_KEYS } from '../state/options';
 import { GEOMETRY_KEYS, type Params } from '../state/params';
+import { Interiors } from '../interior/manager';
 import { store, type CameraId, type Quality, type View } from '../state/store';
 import { buildTower, type Tower } from '../build/tower';
 import { bounds, sdf } from '../core/poly';
@@ -18,13 +20,13 @@ const QUALITY: Record<Quality, { dpr: number; msaa: number; shadow: number; ao: 
   balanced: { dpr: 1.5, msaa: 4, shadow: 2048, ao: 12, half: true, acc: 40 },
   ultra: { dpr: 2, msaa: 4, shadow: 4096, ao: 18, half: false, acc: 72 },
 };
-const LIGHT_KEYS: (keyof Params)[] = ['time', 'sunAngle', 'interiorGlow', 'litRatio', 'fog', 'clouds', 'skyline', 'shadows', 'shadowSoft', 'exposure', 'seed', 'plaza'];
+const LIGHT_KEYS: (keyof Params)[] = ['time', 'sunAngle', 'interiorGlow', 'litRatio', 'fog', 'clouds', 'shadows', 'shadowSoft', 'exposure', 'seed', 'roofLight', 'entTint'];
 const SDF_N = 96;
 const DEG = Math.PI / 180;
 
 const halton = (i: number, b: number) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
 
-export interface EngineOptions { manual?: boolean; textureSize?: number; skySize?: number; shadow?: number; dpr?: number; msaa?: number }
+export interface EngineOptions { manual?: boolean; textureSize?: number; skySize?: number; shadow?: number; dpr?: number; msaa?: number; probe?: number }
 
 export class Engine {
   readonly renderer: THREE.WebGLRenderer;
@@ -42,6 +44,14 @@ export class Engine {
   private orbit: OrbitControls;
   private walk: WalkControls;
   private ground: THREE.Mesh;
+  readonly interiors: Interiors;
+  private probeRT: THREE.WebGLCubeRenderTarget[] = [];
+  private probeCam: THREE.CubeCamera[] = [];
+  private probeAt = new THREE.Vector3(1e9, 0, 0);
+  private probeFace = -1;
+  private probeFlip = 0;
+  private adapt = 1;
+  private needRefurnish = false;
   private host: HTMLElement;
   private opts: EngineOptions;
   private p: Params = store.params;
@@ -67,6 +77,7 @@ export class Engine {
   private levelTex: THREE.DataTexture;
   private plane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
   private night = 0;
+  private baseExposure = 1;
 
   constructor(host: HTMLElement, opts: EngineOptions = {}) {
     this.host = host;
@@ -90,7 +101,9 @@ export class Engine {
     this.sky = new Sky(r, opts.skySize ?? 1024);
     this.post = new Post(r);
     this.cascades = new SunCascades(opts.shadow ?? QUALITY[this.v.quality].shadow);
-    this.scene.add(this.cascades.group, this.sky.dome);
+    this.interiors = new Interiors(this.lib);
+    this.scene.add(this.cascades.group, this.sky.dome, this.interiors.group);
+    for (let i = 0; i < 2; i++) { const t = new THREE.WebGLCubeRenderTarget(opts.probe ?? 128, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter }); this.probeRT.push(t); this.probeCam.push(new THREE.CubeCamera(0.04, 1500, t)); }
     this.scene.matrixWorldAutoUpdate = true;
 
     this.sdfTex = new THREE.DataTexture(new Uint16Array(SDF_N * SDF_N * 2), SDF_N, SDF_N, THREE.RGFormat, THREE.HalfFloatType);
@@ -109,7 +122,7 @@ export class Engine {
     for (let i = 0; i < n; i++) { uv[i * 2] = pos.getX(i); uv[i * 2 + 1] = pos.getZ(i); face.set([50, 50, 100, 100], i * 4); meta.set([-1, 0.3, 0, 0], i * 4); }
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setAttribute('aFace', new THREE.BufferAttribute(face, 4)); g.setAttribute('aMeta', new THREE.BufferAttribute(meta, 4));
     this.ground = new THREE.Mesh(g, this.lib.get('ground', true));
-    this.ground.position.y = -1.5;
+    this.ground.position.y = -0.14;
     this.ground.receiveShadow = true;
     this.ground.frustumCulled = false;
     this.scene.add(this.ground);
@@ -139,6 +152,7 @@ export class Engine {
     if (p !== this.p) {
       const o = this.p;
       if (GEOMETRY_KEYS.some((k) => p[k] !== o[k])) { this.needBuild = true; this.changedAt = performance.now(); }
+      if (INTERIOR_KEYS.some((k) => p[k] !== o[k])) this.needRefurnish = true;
       if (LIGHT_KEYS.some((k) => p[k] !== o[k])) this.needLight = true;
       this.p = p;
       this.needApply = true;
@@ -147,7 +161,7 @@ export class Engine {
       const o = this.v;
       this.v = v;
       if (v.quality !== o.quality) this.applyQuality();
-      if (v.hideAbove !== o.hideAbove || v.section !== o.section || v.sectionPos !== o.sectionPos || (v.floor !== o.floor && v.hideAbove)) this.applyCuts();
+      if (v.hideAbove !== o.hideAbove || v.section !== o.section || v.sectionPos !== o.sectionPos || v.showCeilings !== o.showCeilings || v.showFurniture !== o.showFurniture || (v.floor !== o.floor && v.hideAbove)) this.applyCuts();
       if (v.cameraNonce !== o.cameraNonce) this.goto(v.camera, v.floor);
       else if (v.floor !== o.floor && this.walk.enabled) this.goto('inside', v.floor, 0.35);
       this.moving = true;
@@ -188,10 +202,11 @@ export class Engine {
     const first = !this.tower;
     const old = this.tower;
     const t = buildTower(this.p, this.lib);
-    if (old) { this.scene.remove(old.group); old.dispose(); }
+    if (old) old.dispose();
     this.tower = t;
-    this.scene.add(t.group);
-    t.group.updateMatrixWorld(true);
+    this.scene.add(t.group, t.inner);
+    t.group.updateMatrixWorld(true); t.inner.updateMatrixWorld(true);
+    this.interiors.reset(t, this.p); this.probeAt.set(1e9, 0, 0);
     const m = t.massing, sh = this.lib.shared, S = m.site;
 
     // plan distance field for contact shading and daylight fall-off
@@ -213,18 +228,14 @@ export class Engine {
     }
     this.levelTex.needsUpdate = true;
     sh.uLobby.value.set(t.spec.lobbyRecess, t.soffitY, m.levels[0].y0, this.night);
-    sh.uPlate.value.set(S.half, S.curbZ, 0, 0);
+    sh.uPlate.value.set(S.half, 0, 0, 0);
     sh.uPad.value.set(m.levels[m.N - 1].core.x, m.levels[m.N - 1].core.z, Math.max(4.6, Math.min(9.5, sdf(m.roof, m.levels[m.N - 1].core.x, m.levels[m.N - 1].core.z) - Math.abs(t.spec.wIn) - 1.6)), 0);
-    for (let i = 0; i < 16; i++) {
-      const l = t.lamps[Math.floor((i * t.lamps.length) / Math.min(16, Math.max(1, t.lamps.length)))];
-      if (i < Math.min(16, t.lamps.length)) sh.uLamps.value[i].set(l[0], l[1], l[2], 1); else sh.uLamps.value[i].set(0, 0, 0, 0);
-    }
-    this.cascades.setBounds(new THREE.Box3(new THREE.Vector3(-S.half, -1.5, -S.half), new THREE.Vector3(S.half, t.tip, S.half)));
+    this.cascades.setBounds(new THREE.Box3(new THREE.Vector3(-S.half, -0.5, -S.half), new THREE.Vector3(S.half, t.tip, S.half)));
     this.needLight = true;
     this.applyCuts();
     store.setStatus({
-      height: m.topY + this.p.parapet, tip: t.tip, floors: m.N, gfa: m.gfa, tris: Math.round(t.tris), buildMs: Math.round(t.buildMs), plate: S.plate,
-      podiumFloors: m.nPodium + 1, ready: true,
+      height: m.topY + this.p.parapet, tip: t.tip, floors: m.N, gfa: m.gfa, tris: Math.round(t.tris), buildMs: Math.round(t.buildMs),
+      podiumFloors: m.nPodium + 1, ready: true, types: this.interiors.types, furnished: 0, lifts: m.sys.shafts.length, stairs: m.sys.wells.length,
     });
     if (first) this.goto(this.v.camera, this.v.floor, 0);
     else if (this.walk.enabled) this.goto('inside', this.v.floor, 0);
@@ -234,7 +245,8 @@ export class Engine {
   private applyCuts() {
     const t = this.tower;
     if (!t) return;
-    t.cut(this.v.hideAbove ? clamp(this.v.floor - 1, 0, t.massing.N - 1) : null);
+    const at = this.v.hideAbove ? clamp(this.v.floor - 1, 0, t.massing.N - 1) : null;
+    t.cut(at); this.interiors.cut(at, this.v.showCeilings, this.v.showFurniture);
     if (this.v.section) {
       const r = Math.max(...t.massing.base.map((q) => Math.abs(q[0])));
       this.plane.set(new THREE.Vector3(-1, 0, 0), this.v.sectionPos * r + 0.013);
@@ -264,25 +276,23 @@ export class Engine {
     const u = this.sky.uniforms;
     u.uSunDir.value.copy(sun); u.uSunCol.value.copy(A.sun); u.uSkyIrr.value.copy(A.irradiance);
     u.uSkyP.value.set(p.clouds, (p.seed % 211) * 0.37 + 4, night, p.fog * p.fog * 0.95 + 0.05);
-    const city = p.skyline ? 1 : 0;
-    this.sky.city.view.set(city, 0.82, 1, 1); this.sky.city.env.set(city, 2.4, 0, 1);
     this.scene.environment = this.sky.refresh();
 
     sh.uSunDir.value.copy(dir); sh.uSunCol.value.copy(col); sh.uSkyIrr.value.copy(irr);
     const glow = p.interiorGlow;
     sh.uGlowP.value.set(glow * lerp(0.13, 1.15, night), p.litRatio, (p.seed % 97) + 0.5, glow * lerp(0.2, 0.92, night));
     sh.uLobby.value.w = night;
-    sh.uLampN.value = night > 0.02 && this.tower ? Math.min(16, this.tower.lamps.length) : 0;
-    for (const l of sh.uLamps.value) l.w = l.y > 0 ? 17 * night : 0;
+    sh.uLampN.value = 0;
+    sh.uInt.value.set(glow * lerp(0.62, 0.95, night), 1.15, glow * lerp(2.6, 3.6, night), 0.8);
+    this.probeAt.set(1e9, 0, 0);
     sh.uRoom.value.copy(irr).multiplyScalar(0.05).add(new THREE.Color(1, 0.88, 0.72).multiplyScalar(0.2 * glow * night));
     const E = col.clone().multiplyScalar(Math.max(0, dir.y)).add(irr);
     const lum = E.r * 0.3 + E.g * 0.59 + E.b * 0.11;
-    const alb: Record<string, [number, number, number]> = { granite: [0.42, 0.4, 0.37], concrete: [0.42, 0.41, 0.39], travertine: [0.56, 0.5, 0.4], basalt: [0.13, 0.135, 0.14] };
-    const a = alb[p.plaza];
-    sh.uPlazaCol.value.setRGB(a[0] * E.r, a[1] * E.g, a[2] * E.b).multiplyScalar(0.3);
-    sh.uRoadCol.value.setRGB(E.r, E.g, E.b).multiplyScalar(0.02);
+    sh.uGroundCol.value.setRGB(0.3 * E.r, 0.302 * E.g, 0.306 * E.b).multiplyScalar(0.3183);
     this.lib.setEmissive('downlight', new THREE.Color(1, 0.82, 0.58).multiplyScalar(glow * (0.9 + 9 * night)));
     this.lib.setEmissive('lampGlow', new THREE.Color(1, 0.8, 0.55).multiplyScalar(0.25 + 13 * night));
+    this.lib.setEmissive('stripGlow', new THREE.Color(1, 0.88, 0.7).multiplyScalar(1.2 + 7 * night));
+    this.lib.setEmissive('crownGlow', new THREE.Color(1, 0.86, 0.66).multiplyScalar(p.roofLight * (0.12 + 3.4 * night)));
     this.lib.setEmissive('redLight', new THREE.Color(1, 0.06, 0.03).multiplyScalar(0.5 + 12 * night));
     this.lib.setEmissive('padLight', new THREE.Color(0.08, 1, 0.42).multiplyScalar(0.12 + 5 * night));
 
@@ -291,7 +301,8 @@ export class Engine {
     e.uFog.value.set(p.fog * p.fog * 0.0062 + 0.00005, 0.0075, night, 0.055 + 0.05 * night);
     e.uFogNight.value.setRGB(0.02, 0.021, 0.026).multiplyScalar(night);
     // slow auto exposure that still lets dusk and night stay dark
-    e.uExposure.value = p.exposure * clamp(0.6 * Math.pow(3.9 / Math.max(lum, 0.03), 0.42), 0.5, 2.1);
+    this.baseExposure = p.exposure * clamp(0.6 * Math.pow(3.9 / Math.max(lum, 0.03), 0.42), 0.5, 2.1);
+    e.uExposure.value = this.baseExposure * this.adapt;
     this.moving = true;
   }
 
@@ -348,6 +359,8 @@ export class Engine {
     if (!this.tower) return;
     if (this.needApply) { this.needApply = false; this.lib.apply(this.p); this.moving = true; }
     if (this.needLight) this.relight();
+    if (this.needRefurnish) { this.needRefurnish = false; this.interiors.reset(this.tower, this.p); this.applyCuts(); this.probeAt.set(1e9, 0, 0); store.setStatus({ types: this.interiors.types }); }
+    this.stream(this.opts.manual ? 1e9 : 7);
 
     if (this.tween) {
       const q = this.tween;
@@ -393,6 +406,49 @@ export class Engine {
     if (!moving && this.scale < 1) { this.scale = 1; this.resize(); }
   }
 
+  /** Keeps detailed floors around the point of interest and furnishes the rest of the tower in the background. */
+  private stream(ms: number) {
+    const t = this.tower!, m = t.massing, c = this.camera.position, N = m.N;
+    const floorAt = (y: number) => { let i = 0; while (i < N - 1 && m.levels[i].y1 <= y) i++; return i; };
+    let want: number[] = [], inside = false;
+    if (this.walk.enabled) { want = [clamp(store.view.floor - 1, 0, N - 1)]; inside = true; } else {
+      const near = -sdf(m.base, c.x, c.z), f = floorAt(clamp(c.y + (this.orbit.target.y - c.y) * 0.25, 0, m.topY - 0.1));
+      if (this.v.hideAbove) want.push(clamp(this.v.floor - 1, 0, N - 1));
+      if (near < 30 && c.y < t.tip + 10) want.push(f, f + 1, f - 1, f + 2);
+      if (this.v.section) { const g = floorAt(clamp(this.orbit.target.y, 0, m.topY - 0.1)); want.push(g, g + 1, g - 1, g - 2); }
+    }
+    if (this.interiors.want(want, this.opts.manual ? 4 : 1)) { this.moving = true; this.cascades.invalidate(); this.probeAt.set(1e9, 0, 0); }
+    t.inner.visible = inside || this.v.hideAbove || this.v.section || c.y > m.topY - 2;
+    this.interiors.setFar(!inside);
+    const was = this.interiors.furnished;
+    if (this.interiors.step(ms) || this.interiors.furnished !== was) { this.moving = true; store.setStatus({ furnished: this.interiors.furnished }); }
+    // eyes adapt to rooms that are darker than the street
+    const to = inside ? lerp(1.75, 1.12, this.night) : 1;
+    if (Math.abs(to - this.adapt) > 0.004) { this.adapt = this.opts.manual ? to : this.adapt + (to - this.adapt) * 0.06; this.post.env.uExposure.value = this.baseExposure * this.adapt; this.moving = true; }
+    this.probe(inside);
+  }
+
+  /** Reflection probe of the current room, refreshed one or two cube faces per frame while walking. */
+  private probe(inside: boolean) {
+    const sh = this.lib.shared, c = this.camera.position;
+    if (!inside) { if (sh.uProbeP.value.w) { sh.uProbeP.value.w = 0; this.probeAt.set(1e9, 0, 0); this.probeFace = -1; } return; }
+    if (this.probeFace < 0) { if (this.probeAt.distanceTo(c) < 1.5) return; this.probeFace = 0; this.probeAt.copy(c); this.probeCam[this.probeFlip].position.copy(c); }
+    const cube = this.probeCam[this.probeFlip], rt = this.probeRT[this.probeFlip], r = this.renderer;
+    if (cube.coordinateSystem !== r.coordinateSystem) { cube.coordinateSystem = r.coordinateSystem; cube.updateCoordinateSystem(); }
+    cube.updateMatrixWorld(true);
+    const keep = sh.uProbeP.value.w; sh.uProbeP.value.w = 0;
+    const n = this.opts.manual ? 6 : 2;
+    for (let k = 0; k < n && this.probeFace < 6; k++, this.probeFace++) { rt.texture.generateMipmaps = this.probeFace === 5; r.setRenderTarget(rt, this.probeFace); r.clear(); r.render(this.scene, cube.children[this.probeFace] as THREE.PerspectiveCamera); }
+    r.setRenderTarget(null); sh.uProbeP.value.w = keep;
+    if (this.probeFace < 6) return;
+    this.probeFace = -1; this.probeFlip = 1 - this.probeFlip;
+    sh.uProbe.value = rt.texture; sh.uProbeP.value.set(this.probeAt.x, this.probeAt.y, this.probeAt.z, 1);
+    // room extent for the parallax correction, measured with rays through the floor plan
+    const i = clamp(store.view.floor - 1, 0, this.tower!.massing.N - 1), pl = this.interiors.plan(i), ray = (dx: number, dz: number) => { let d = 0.3; for (; d < 40; d += 0.25) { const x = c.x + dx * d, z = c.z + dz * d; if (pl.inside(x, z) < 0 || pl.walls.some((w) => { const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), tx = (w.b[0] - w.a[0]) / L, tz = (w.b[1] - w.a[1]) / L, u = (x - w.a[0]) * tx + (z - w.a[1]) * tz; return u > 0 && u < L && Math.abs((x - w.a[0]) * -tz + (z - w.a[1]) * tx) < 0.16; }) || pl.core.walls.some((w) => x - pl.cx > w.x0 && x - pl.cx < w.x1 && z - pl.cz > w.z0 && z - pl.cz < w.z1)) break; } return d; };
+    const y = this.interiors.baseY(i); sh.uProbeMin.value.set(c.x - ray(-1, 0), y, c.z - ray(0, -1)); sh.uProbeMax.value.set(c.x + ray(1, 0), y + pl.ceilH, c.z + ray(0, 1));
+    this.moving = true;
+  }
+
   private draw(moving: boolean) {
     this.clip();
     const look = this.walk.enabled ? this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(12)) : this.orbit.target;
@@ -431,7 +487,7 @@ export class Engine {
   dispose() {
     cancelAnimationFrame(this.raf);
     this.unsub(); this.ro.disconnect(); this.orbit.dispose(); this.walk.dispose();
-    this.tower?.dispose(); this.post.dispose(); this.sky.dispose(); this.lab.dispose(); this.cascades.dispose();
+    this.interiors.dispose(); this.probeRT.forEach((t) => t.dispose()); this.tower?.dispose(); this.post.dispose(); this.sky.dispose(); this.lab.dispose(); this.cascades.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
